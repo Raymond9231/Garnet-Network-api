@@ -1,4 +1,4 @@
-# Network API Baseline
+# Network Builder API and Visualization Tool
 
 `network_api_baseline` is a standalone package for:
 
@@ -29,7 +29,7 @@ git checkout v22.1.0.0
 
 Then update:
 
-- [/home/raymond9231/gem5/network_api_baseline/config.json](/home/raymond9231/gem5/network_api_baseline/config.json)
+- [config.json](config.json)
 
 The most important keys are:
 
@@ -44,7 +44,7 @@ The most important keys are:
 Activate the helper command in the current terminal:
 
 ```bash
-source /home/raymond9231/gem5/network_api_baseline/activate.sh
+source ./activate.sh
 ```
 
 Check the resolved configuration:
@@ -108,9 +108,9 @@ network_api_baseline/
 ## Further documentation
 
 - Tutorial and development guide:
-  - [/home/raymond9231/gem5/network_api_baseline/DEVELOPMENT.md](/home/raymond9231/gem5/network_api_baseline/DEVELOPMENT.md)
+  - [DEVELOPMENT.md](DEVELOPMENT.md)
 - Native patch details:
-  - [/home/raymond9231/gem5/network_api_baseline/patches/README.md](/home/raymond9231/gem5/network_api_baseline/patches/README.md)
+  - [patches/README.md](patches/README.md)
 
 The development guide focuses on:
 

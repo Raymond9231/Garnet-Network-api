@@ -3,7 +3,7 @@
 This guide is for day-to-day work on the network builder and visualization
 workflow. Build details and repo setup stay in:
 
-- [/home/raymond9231/gem5/network_api_baseline/README.md](/home/raymond9231/gem5/network_api_baseline/README.md)
+- [README.md](README.md)
 
 ## Package layout
 
@@ -98,20 +98,20 @@ python3 -m network_api_baseline.helper --unpatch
 python3 -m network_api_baseline.helper --launch
 ```
 
-It uses the same [config.json](/home/raymond9231/gem5/network_api_baseline/config.json)
+It uses the same [config.json](config.json)
 file as the rest of the package.
 
 If you want a cleaner shell command for the current terminal, add the package
 `bin/` directory to `PATH`:
 
 ```bash
-export PATH="/home/raymond9231/gem5/network_api_baseline/bin:$PATH"
+export PATH="$(pwd)/bin:$PATH"
 ```
 
 Or faster, source the activation script:
 
 ```bash
-source /home/raymond9231/gem5/network_api_baseline/activate.sh
+source ./activate.sh
 ```
 
 Then you can run:
@@ -130,7 +130,7 @@ netapi --launch
 
 The topology modules under:
 
-- [/home/raymond9231/gem5/network_api_baseline/topologies](/home/raymond9231/gem5/network_api_baseline/topologies)
+- [topologies/](topologies)
 
 define router-only structures. They do not hardcode cache or memory semantics.
 
@@ -168,11 +168,11 @@ project level.
 
 Examples live under:
 
-- [/home/raymond9231/gem5/network_api_baseline/examples/projects](/home/raymond9231/gem5/network_api_baseline/examples/projects)
+- [examples/projects/](examples/projects)
 
 The maintained reference example is:
 
-- [/home/raymond9231/gem5/network_api_baseline/examples/projects/four_chiplet_one_interposer_network_api.py](/home/raymond9231/gem5/network_api_baseline/examples/projects/four_chiplet_one_interposer_network_api.py)
+- [examples/projects/four_chiplet_one_interposer_network_api.py](examples/projects/four_chiplet_one_interposer_network_api.py)
 
 This demonstrates:
 
@@ -219,7 +219,7 @@ These are the bridge between the user-facing API and gem5/runtime tooling.
 ### 1. Launch the UI
 
 ```bash
-source /home/raymond9231/gem5/network_api_baseline/activate.sh
+source ./activate.sh
 netapi --launch
 ```
 
@@ -266,7 +266,7 @@ The viewer uses:
 
 Trace defaults are controlled by:
 
-- [/home/raymond9231/gem5/network_api_baseline/config.json](/home/raymond9231/gem5/network_api_baseline/config.json)
+- [config.json](config.json)
 
 Relevant keys:
 
@@ -318,11 +318,11 @@ The runner automatically infers:
 
 Project examples:
 
-- [/home/raymond9231/gem5/network_api_baseline/examples/projects/create_four_chiplet_interposer_project.py](/home/raymond9231/gem5/network_api_baseline/examples/projects/create_four_chiplet_interposer_project.py)
-- [/home/raymond9231/gem5/network_api_baseline/examples/projects/create_four_chiplet_chain_interposer_project.py](/home/raymond9231/gem5/network_api_baseline/examples/projects/create_four_chiplet_chain_interposer_project.py)
-- [/home/raymond9231/gem5/network_api_baseline/examples/projects/four_chiplet_one_interposer_network_api.py](/home/raymond9231/gem5/network_api_baseline/examples/projects/four_chiplet_one_interposer_network_api.py)
+- [examples/projects/create_four_chiplet_interposer_project.py](examples/projects/create_four_chiplet_interposer_project.py)
+- [examples/projects/create_four_chiplet_chain_interposer_project.py](examples/projects/create_four_chiplet_chain_interposer_project.py)
+- [examples/projects/four_chiplet_one_interposer_network_api.py](examples/projects/four_chiplet_one_interposer_network_api.py)
 
 Chiplet-input examples:
 
-- [/home/raymond9231/gem5/network_api_baseline/examples/chiplet/chiplet_spec_example.json](/home/raymond9231/gem5/network_api_baseline/examples/chiplet/chiplet_spec_example.json)
-- [/home/raymond9231/gem5/network_api_baseline/examples/chiplet/import_chiplet_spec_demo.py](/home/raymond9231/gem5/network_api_baseline/examples/chiplet/import_chiplet_spec_demo.py)
+- [examples/chiplet/chiplet_spec_example.json](examples/chiplet/chiplet_spec_example.json)
+- [examples/chiplet/import_chiplet_spec_demo.py](examples/chiplet/import_chiplet_spec_demo.py)

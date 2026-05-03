@@ -9,7 +9,7 @@ Default target tree:
 
 The default target comes from:
 
-- [/home/raymond9231/gem5/network_api_baseline/config.json](/home/raymond9231/gem5/network_api_baseline/config.json)
+- [../config.json](../config.json)
 
 Specifically:
 
@@ -29,15 +29,15 @@ Files touched by the patch:
 Apply:
 
 ```bash
-cd /home/raymond9231/gem5
-bash network_api_baseline/patches/apply_native_garnet_flit_trace.sh
+cd /path/to/network_api_baseline
+bash patches/apply_native_garnet_flit_trace.sh
 ```
 
 Remove:
 
 ```bash
-cd /home/raymond9231/gem5
-bash network_api_baseline/patches/remove_native_garnet_flit_trace.sh
+cd /path/to/network_api_baseline
+bash patches/remove_native_garnet_flit_trace.sh
 ```
 
 Default native build command after applying:
