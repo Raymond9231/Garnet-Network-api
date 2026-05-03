@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Garnet Flit Trace Demo</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="trace-page">
+  <header class="page-header">
+    <h1>Garnet Flit Trace Demo</h1>
+    <p>Select a saved network topology and a Garnet trace log, then inspect one flit or the full traffic pattern.</p>
+  </header>
+
+  <main class="trace-layout">
+    <section class="panel trace-visual-panel">
+      <div class="preview-header">
+        <div class="preview-copy">
+          <h2>Two-Chiplet Mesh Playback</h2>
+          <p id="trace-summary">Loading trace...</p>
+        </div>
+        <div class="button-row">
+          <button type="button" id="play-trace-button">Play</button>
+          <button type="button" id="pause-trace-button">Pause</button>
+        </div>
+      </div>
+      <div class="trace-source-controls">
+        <label>Topology (from Network API project)
+          <select id="trace-project-select">
+            <option value="">Loading...</option>
+          </select>
+        </label>
+        <label>Logs
+          <select id="trace-run-select">
+            <option value="">Loading...</option>
+          </select>
+        </label>
+        <button type="button" id="trace-load-selection">Load Selection</button>
+      </div>
+      <div class="trace-chiplet-triptych">
+        <section class="trace-pane">
+          <div class="trace-pane-header">
+            <h3>Lower Interconnect</h3>
+            <p id="trace-lower-label">No lower chiplet</p>
+          </div>
+          <div id="trace-lower-network" class="graph-box trace-pane-graph"></div>
+        </section>
+        <section class="trace-pane trace-pane-center">
+          <div class="trace-pane-header">
+            <h3>Current Chiplet</h3>
+            <p id="trace-current-label">Loading...</p>
+          </div>
+          <div id="trace-current-network" class="graph-box trace-graph-box"></div>
+        </section>
+        <section class="trace-pane">
+          <div class="trace-pane-header">
+            <h3>Upper Interconnect</h3>
+            <p id="trace-upper-label">No upper chiplet</p>
+          </div>
+          <div id="trace-upper-network" class="graph-box trace-pane-graph"></div>
+        </section>
+      </div>
+      <div class="trace-controls">
+        <label>Chiplet
+          <select id="trace-chiplet-select">
+            <option value="">Loading...</option>
+          </select>
+        </label>
+        <label>View
+          <select id="trace-view-mode">
+            <option value="focused">Focused Flit</option>
+            <option value="overall">Overall View</option>
+          </select>
+        </label>
+        <label>System Node Color
+          <select id="trace-system-heat-mode">
+            <option value="overlay">Overlay + Bar</option>
+            <option value="node-color">Node Color</option>
+          </select>
+        </label>
+        <label>Flit
+          <select id="trace-flit-select">
+            <option value="">Loading...</option>
+          </select>
+        </label>
+        <label>Event
+          <input id="trace-slider" type="range" min="0" max="0" value="0">
+        </label>
+      </div>
+      <div id="trace-interval-strip" class="trace-interval-strip"></div>
+      <section class="trace-system-overview">
+        <div class="trace-pane-header">
+          <h3>System Overview</h3>
+          <p>Abstracts each network into one block; inter-network links remain explicit and traffic-colored.</p>
+        </div>
+        <div id="trace-system-overview-graph" class="graph-box trace-system-graph"></div>
+      </section>
+      <p class="hint">Focused mode shows one sampled flit hop-by-hop. Overall mode overlays thermal traffic intensity on the selected topology. Hover routers and links for exact flit details.</p>
+    </section>
+
+    <aside class="sidebar trace-sidebar">
+      <section class="panel">
+        <h2>Current Event</h2>
+        <pre id="trace-event-details" class="messages trace-event-details">Loading trace...</pre>
+      </section>
+      <section class="panel">
+        <h2>Router Inspector</h2>
+        <label>Selected Router
+          <select id="trace-router-select">
+            <option value="">Nothing to choose yet</option>
+          </select>
+        </label>
+        <div id="trace-router-inspector" class="router-inspector">
+          Select a router or click one in the graph.
+        </div>
+      </section>
+      <section class="panel">
+        <h2>Event List</h2>
+        <div id="trace-event-list" class="trace-event-list"></div>
+      </section>
+    </aside>
+  </main>
+
+  <div id="trace-tooltip" class="trace-tooltip hidden-block"></div>
+  <script src="/trace_demo.js"></script>
+</body>
+</html>

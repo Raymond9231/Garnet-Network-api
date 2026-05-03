@@ -1,0 +1,12 @@
+{
+  "chiplets": {
+    "A": { "l1": 4, "l2": 1, "dir": 1 },
+    "B": { "l1": 4, "l2": 1, "dir": 1 }
+  },
+  "interconnections": [
+    ["A", "B"]
+  ],
+  "metadata": {
+    "format": "network_api_baseline_chiplet_spec_v1"
+  }
+}

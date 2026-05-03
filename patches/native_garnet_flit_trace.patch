@@ -1,0 +1,313 @@
+--- a/src/mem/ruby/network/garnet/CrossbarSwitch.cc
++++ b/src/mem/ruby/network/garnet/CrossbarSwitch.cc
+@@ -77,6 +77,12 @@
+         flit *t_flit = switch_buffer.peekTopFlit();
+         if (t_flit->is_stage(ST_, curTick())) {
+             int outport = t_flit->get_outport();
++            m_router->get_net_ptr()->logRouterSend(
++                m_router->get_id(),
++                outport,
++                m_router->getPortDirectionName(
++                    m_router->getOutputUnit(outport)->get_direction()),
++                t_flit);
+ 
+             // flit performs LT_ in the next cycle
+             t_flit->advance_stage(LT_, m_router->clockEdge(Cycles(1)));
+--- a/src/mem/ruby/network/garnet/GarnetNetwork.cc
++++ b/src/mem/ruby/network/garnet/GarnetNetwork.cc
+@@ -32,8 +32,10 @@
+ #include "mem/ruby/network/garnet/GarnetNetwork.hh"
+ 
+ #include <cassert>
++#include <cstdint>
+ 
+ #include "base/cast.hh"
++#include "base/cprintf.hh"
+ #include "base/compiler.hh"
+ #include "debug/RubyNetwork.hh"
+ #include "mem/ruby/common/NetDest.hh"
+@@ -44,6 +46,7 @@
+ #include "mem/ruby/network/garnet/NetworkInterface.hh"
+ #include "mem/ruby/network/garnet/NetworkLink.hh"
+ #include "mem/ruby/network/garnet/Router.hh"
++#include "mem/ruby/network/garnet/flit.hh"
+ #include "mem/ruby/system/RubySystem.hh"
+ 
+ namespace gem5
+@@ -70,7 +73,10 @@
+     m_buffers_per_data_vc = p.buffers_per_data_vc;
+     m_buffers_per_ctrl_vc = p.buffers_per_ctrl_vc;
+     m_routing_algorithm = p.routing_algorithm;
++    m_flit_trace_enable = p.flit_trace_enable;
++    m_flit_trace_filename = p.flit_trace_filename;
+     m_next_packet_id = 0;
++    m_flit_trace_stream = nullptr;
+ 
+     m_enable_fault_model = p.enable_fault_model;
+     if (m_enable_fault_model)
+@@ -111,6 +117,12 @@
+ GarnetNetwork::init()
+ {
+     Network::init();
++
++    if (m_flit_trace_enable && m_flit_trace_stream == nullptr) {
++        m_flit_trace_stream = simout.create(m_flit_trace_filename, false, true);
++        auto &os = *m_flit_trace_stream->stream();
++        os << "# tick event packet flit vnet vc src_router dest_router details\n";
++    }
+ 
+     for (int i=0; i < m_nodes; i++) {
+         m_nis[i]->addNode(m_toNetQueues[i], m_fromNetQueues[i]);
+@@ -150,6 +162,99 @@
+             router->printFaultVector(std::cout);
+         }
+     }
++}
++
++void
++GarnetNetwork::logFlitEvent(const char *event, flit *t_flit,
++                            Tick event_tick, const std::string &detail)
++{
++    if (!m_flit_trace_enable || m_flit_trace_stream == nullptr || t_flit == nullptr) {
++        return;
++    }
++
++    auto &os = *m_flit_trace_stream->stream();
++    RouteInfo route = t_flit->get_route();
++    os << "tick=" << event_tick
++       << " event=" << event
++       << " packet=" << t_flit->getPacketID()
++       << " flit=" << t_flit->get_id()
++       << " trace_uid=" << reinterpret_cast<uintptr_t>(t_flit)
++       << " vnet=" << t_flit->get_vnet()
++       << " vc=" << t_flit->get_vc()
++       << " src_router=R" << route.src_router
++       << " dest_router=R" << route.dest_router;
++    if (!detail.empty()) {
++        os << " " << detail;
++    }
++    os << "\n";
++}
++
++void
++GarnetNetwork::logFlitInject(int ni_id, int router_id, flit *t_flit,
++                             Tick event_tick)
++{
++    logFlitEvent(
++        "inject",
++        t_flit,
++        event_tick,
++        csprintf("interface=NI%d router=R%d", ni_id, router_id)
++    );
++}
++
++void
++GarnetNetwork::logFlitEject(int ni_id, int router_id, flit *t_flit)
++{
++    logFlitEvent(
++        "eject",
++        t_flit,
++        curTick(),
++        csprintf("router=R%d interface=NI%d", router_id, ni_id)
++    );
++}
++
++void
++GarnetNetwork::logRouterSend(int router_id, int outport_idx,
++                             const std::string &outport_dirn,
++                             flit *t_flit)
++{
++    logFlitEvent(
++        "router_send",
++        t_flit,
++        curTick(),
++        csprintf("router=R%d outport_idx=%d outport=%s",
++                 router_id, outport_idx, outport_dirn)
++    );
++}
++
++void
++GarnetNetwork::logRouterReceive(int router_id, int inport_idx,
++                                const std::string &inport_dirn,
++                                flit *t_flit)
++{
++    logFlitEvent(
++        "router_recv",
++        t_flit,
++        curTick(),
++        csprintf("router=R%d inport_idx=%d inport=%s",
++                 router_id, inport_idx, inport_dirn)
++    );
++}
++
++void
++GarnetNetwork::logRouterWait(int router_id, int inport_idx,
++                             const std::string &inport_dirn, int outport_idx,
++                             const std::string &outport_dirn,
++                             const std::string &reason, flit *t_flit)
++{
++    logFlitEvent(
++        "router_wait",
++        t_flit,
++        curTick(),
++        csprintf("router=R%d inport_idx=%d inport=%s outport_idx=%d "
++                 "outport=%s reason=%s",
++                 router_id, inport_idx, inport_dirn,
++                 outport_idx, outport_dirn, reason)
++    );
+ }
+ 
+ /*
+--- a/src/mem/ruby/network/garnet/GarnetNetwork.hh
++++ b/src/mem/ruby/network/garnet/GarnetNetwork.hh
+@@ -33,8 +33,10 @@
+ #define __MEM_RUBY_NETWORK_GARNET_0_GARNETNETWORK_HH__
+ 
+ #include <iostream>
++#include <string>
+ #include <vector>
+ 
++#include "base/output.hh"
+ #include "mem/ruby/network/Network.hh"
+ #include "mem/ruby/network/fault_model/FaultModel.hh"
+ #include "mem/ruby/network/garnet/CommonTypes.hh"
+@@ -57,6 +59,7 @@
+ class NetworkLink;
+ class NetworkBridge;
+ class CreditLink;
++class flit;
+ 
+ class GarnetNetwork : public Network
+ {
+@@ -156,6 +159,18 @@
+ 
+     void update_traffic_distribution(RouteInfo route);
+     int getNextPacketID() { return m_next_packet_id++; }
++    bool flitTraceEnabled() const { return m_flit_trace_enable; }
++    void logFlitInject(int ni_id, int router_id, flit *t_flit,
++                       Tick event_tick);
++    void logFlitEject(int ni_id, int router_id, flit *t_flit);
++    void logRouterSend(int router_id, int outport_idx,
++                       const std::string &outport_dirn, flit *t_flit);
++    void logRouterReceive(int router_id, int inport_idx,
++                          const std::string &inport_dirn, flit *t_flit);
++    void logRouterWait(int router_id, int inport_idx,
++                       const std::string &inport_dirn, int outport_idx,
++                       const std::string &outport_dirn,
++                       const std::string &reason, flit *t_flit);
+ 
+   protected:
+     // Configuration
+@@ -167,6 +182,8 @@
+     uint32_t m_buffers_per_data_vc;
+     int m_routing_algorithm;
+     bool m_enable_fault_model;
++    bool m_flit_trace_enable;
++    std::string m_flit_trace_filename;
+ 
+     // Statistical variables
+     statistics::Vector m_packets_received;
+@@ -214,6 +231,10 @@
+     std::vector<CreditLink *> m_creditlinks; // All credit links in the network
+     std::vector<NetworkInterface *> m_nis;   // All NI's in Network
+     int m_next_packet_id; // static vairable for packet id allocation
++    OutputStream *m_flit_trace_stream;
++
++    void logFlitEvent(const char *event, flit *t_flit,
++                      Tick event_tick, const std::string &detail);
+ };
+ 
+ inline std::ostream&
+--- a/src/mem/ruby/network/garnet/GarnetNetwork.py
++++ b/src/mem/ruby/network/garnet/GarnetNetwork.py
+@@ -46,6 +46,13 @@
+     buffers_per_data_vc = Param.UInt32(4, "buffers per data virtual channel")
+     buffers_per_ctrl_vc = Param.UInt32(1, "buffers per ctrl virtual channel")
+     routing_algorithm = Param.Int(0, "0: Weight-based Table, 1: XY, 2: Custom")
++    flit_trace_enable = Param.Bool(
++        False, "enable per-flit movement tracing for Garnet"
++    )
++    flit_trace_filename = Param.String(
++        "garnet_flit_trace.log",
++        "trace file written in the gem5 output directory when flit tracing is enabled",
++    )
+     enable_fault_model = Param.Bool(False, "enable network fault model")
+     fault_model = Param.FaultModel(NULL, "network fault model")
+     garnet_deadlock_threshold = Param.UInt32(
+--- a/src/mem/ruby/network/garnet/InputUnit.cc
++++ b/src/mem/ruby/network/garnet/InputUnit.cc
+@@ -84,6 +84,9 @@
+         m_router->get_id(), m_in_link->name(),
+         m_router->getBitWidth(), *t_flit);
+         assert(t_flit->m_width == m_router->getBitWidth());
++        m_router->get_net_ptr()->logRouterReceive(
++            m_router->get_id(), m_id,
++            m_router->getPortDirectionName(m_direction), t_flit);
+         int vc = t_flit->get_vc();
+         t_flit->increment_hops(); // for stats
+ 
+--- a/src/mem/ruby/network/garnet/NetworkInterface.cc
++++ b/src/mem/ruby/network/garnet/NetworkInterface.cc
+@@ -231,6 +231,7 @@
+             flit *t_flit = inNetLink->consumeLink();
+             DPRINTF(RubyNetwork, "Recieved flit:%s\n", *t_flit);
+             assert(t_flit->m_width == iPort->bitWidth());
++            m_net_ptr->logFlitEject(m_id, t_flit->get_route().dest_router, t_flit);
+ 
+             int vnet = t_flit->get_vnet();
+             t_flit->set_dequeue_time(curTick());
+@@ -592,6 +593,8 @@
+     OutputPort *oPort = getOutportForVnet(t_flit->get_vnet());
+ 
+     if (oPort) {
++        m_net_ptr->logFlitInject(m_id, oPort->routerID(), t_flit,
++                                 clockEdge(Cycles(1)));
+         DPRINTF(RubyNetwork, "Scheduling at %s time:%ld flit:%s Message:%s\n",
+         oPort->outNetLink()->name(), clockEdge(Cycles(1)),
+         *t_flit, *(t_flit->get_msg_ptr()));
+--- a/src/mem/ruby/network/garnet/SwitchAllocator.cc
++++ b/src/mem/ruby/network/garnet/SwitchAllocator.cc
+@@ -310,8 +310,23 @@
+     }
+ 
+     // cannot send if no outvc or no credit.
+-    if (!has_outvc || !has_credit)
++    if (!has_outvc || !has_credit) {
++        auto input_unit = m_router->getInputUnit(inport);
++        flit *t_flit = input_unit->peekTopFlit(invc);
++        if (t_flit != nullptr) {
++            const std::string reason = !has_outvc ? "no_outvc" : "no_credit";
++            m_router->get_net_ptr()->logRouterWait(
++                m_router->get_id(),
++                inport,
++                m_router->getPortDirectionName(input_unit->get_direction()),
++                outport,
++                m_router->getPortDirectionName(
++                    m_router->getOutputUnit(outport)->get_direction()),
++                reason,
++                t_flit);
++        }
+         return false;
++    }
+ 
+ 
+     // protocol ordering check
+@@ -329,6 +344,18 @@
+             if (input_unit->need_stage(temp_vc, SA_, curTick()) &&
+                (input_unit->get_outport(temp_vc) == outport) &&
+                (input_unit->get_enqueue_time(temp_vc) < t_enqueue_time)) {
++                flit *t_flit = input_unit->peekTopFlit(invc);
++                if (t_flit != nullptr) {
++                    m_router->get_net_ptr()->logRouterWait(
++                        m_router->get_id(),
++                        inport,
++                        m_router->getPortDirectionName(input_unit->get_direction()),
++                        outport,
++                        m_router->getPortDirectionName(
++                            m_router->getOutputUnit(outport)->get_direction()),
++                        "ordered_block",
++                        t_flit);
++                }
+                 return false;
+             }
+         }

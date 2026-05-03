@@ -1,0 +1,4 @@
+# API-side Python requirements
+#
+# The network API, helper CLI, and web UI use only the Python standard library.
+# There are no third-party pip packages required for the API package itself.

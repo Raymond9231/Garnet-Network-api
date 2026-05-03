@@ -1,0 +1,534 @@
+import json
+import argparse
+import os
+import shlex
+import subprocess
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from network_api_baseline.config import (
+    OUTPUT_ROOT,
+    TRACE_SETTINGS,
+    WEB_SETTINGS,
+    WEB_STATIC_ROOT,
+)
+from network_api_baseline.core.visualization import (
+    chiplet_dot,
+    flat_network_dot,
+    system_dot,
+    template_dot,
+)
+from network_api_baseline.core.flit_trace import parse_flit_trace, summarize_flit_trace
+
+from .store import ProjectStore
+
+
+STATIC_ROOT = WEB_STATIC_ROOT
+M5OUT_ROOT = OUTPUT_ROOT
+STORE = ProjectStore()
+TRACE_CACHE = {}
+
+
+def _json_response(handler: BaseHTTPRequestHandler, status: int, payload):
+    body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    handler.send_response(status)
+    handler.send_header("Content-Type", "application/json")
+    handler.send_header("Content-Length", str(len(body)))
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
+def _read_json(handler: BaseHTTPRequestHandler):
+    length = int(handler.headers.get("Content-Length", "0"))
+    if length == 0:
+        return {}
+    return json.loads(handler.rfile.read(length).decode("utf-8"))
+
+
+def _topology_kwargs_from_payload(payload, default_latency: int, default_bandwidth: int):
+    topology_name = payload["topology"]
+    kwargs = {
+        "topology_name": topology_name,
+        "latency": int(payload.get("latency", default_latency)),
+        "bandwidth": int(payload.get("bandwidth", default_bandwidth)),
+    }
+    if topology_name == "mesh":
+        kwargs["length"] = int(payload["length"])
+        kwargs["width"] = int(payload["width"])
+    else:
+        kwargs["nodes"] = int(payload["nodes"])
+    return kwargs
+
+
+def _topology_kwargs_from_query(params, default_latency: int, default_bandwidth: int):
+    topology_name = params["topology"][0]
+    kwargs = {
+        "topology_name": topology_name,
+        "latency": int(params.get("latency", [default_latency])[0]),
+        "bandwidth": int(params.get("bandwidth", [default_bandwidth])[0]),
+    }
+    if topology_name == "mesh":
+        kwargs["length"] = int(params["length"][0])
+        kwargs["width"] = int(params["width"][0])
+    else:
+        kwargs["nodes"] = int(params["nodes"][0])
+    return kwargs
+
+
+def _dot_to_svg(dot_text: str) -> str:
+    if os.name == "nt":
+        command = ["wsl.exe", "-d", "Ubuntu-20.04", "bash", "-lc", "dot -Tsvg"]
+    else:
+        command = ["dot", "-Tsvg"]
+    result = subprocess.run(
+        command,
+        input=dot_text,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=True,
+    )
+    return result.stdout
+
+
+class AppHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        try:
+            parsed = urlparse(self.path)
+            if parsed.path == "/":
+                return self._serve_static("index.html", "text/html; charset=utf-8")
+            if parsed.path == "/app.js":
+                return self._serve_static(
+                    "app.js", "application/javascript; charset=utf-8"
+                )
+            if parsed.path == "/style.css":
+                return self._serve_static("style.css", "text/css; charset=utf-8")
+            if parsed.path == "/trace_demo":
+                return self._serve_static(
+                    "trace_demo.html", "text/html; charset=utf-8"
+                )
+            if parsed.path == "/trace_demo.js":
+                return self._serve_static(
+                    "trace_demo.js", "application/javascript; charset=utf-8"
+                )
+            if parsed.path == "/api/state":
+                return _json_response(self, HTTPStatus.OK, STORE.state())
+            if parsed.path == "/api/projects":
+                return _json_response(
+                    self, HTTPStatus.OK, {"projects": STORE.list_projects()}
+                )
+            if parsed.path == "/api/trace-runs":
+                return _json_response(
+                    self, HTTPStatus.OK, {"runs": _list_trace_runs()}
+                )
+            if parsed.path == "/api/topologies":
+                return _json_response(
+                    self,
+                    HTTPStatus.OK,
+                    {
+                        "topologies": [
+                            {"name": "ring", "params": ["nodes", "latency", "bandwidth"]},
+                            {"name": "line", "params": ["nodes", "latency", "bandwidth"]},
+                            {"name": "mesh", "params": ["length", "width", "latency", "bandwidth"]},
+                            {"name": "star", "params": ["nodes", "latency", "bandwidth"]},
+                        ]
+                    },
+                )
+            if parsed.path == "/api/extension-preview":
+                return self._extension_preview(parsed.query)
+            if parsed.path == "/api/template-preview":
+                return self._template_preview(parsed.query)
+            if parsed.path == "/api/chiplet-svg":
+                return self._chiplet_svg(parsed.query)
+            if parsed.path == "/api/system-svg":
+                return self._system_svg()
+            if parsed.path == "/api/template-svg":
+                return self._template_svg(parsed.query)
+            if parsed.path == "/api/flat-svg":
+                return self._flat_svg()
+            if parsed.path == "/api/trace-demo":
+                return self._trace_demo(parsed.query)
+            if parsed.path == "/api/project-visualization-topology":
+                return self._project_visualization_topology(parsed.query)
+            return _json_response(
+                self, HTTPStatus.NOT_FOUND, {"error": f"Unknown path {parsed.path}"}
+            )
+        except Exception as exc:
+            return _json_response(
+                self,
+                HTTPStatus.BAD_REQUEST,
+                {"error": str(exc)},
+            )
+
+    def do_POST(self):
+        try:
+            payload = _read_json(self)
+            if self.path == "/api/project":
+                project = STORE.create_project(
+                    name=payload["name"],
+                    backend=payload.get("backend") or "simple",
+                    integration_mode=payload.get("integration_mode") or "ruby",
+                    default_link_latency=int(payload.get("default_link_latency", 2)),
+                    default_router_latency=int(
+                        payload.get("default_router_latency", 1)
+                    ),
+                    default_bandwidth=int(payload.get("default_bandwidth", 32)),
+                    routing_algorithm=payload.get("routing_algorithm")
+                    or "weight-based",
+                    vcs_per_vnet=int(payload.get("vcs_per_vnet", 4)),
+                    ni_flit_size=int(payload.get("ni_flit_size", 16)),
+                )
+                return _json_response(
+                    self, HTTPStatus.OK, {"project": project.to_dict()}
+                )
+            if self.path == "/api/project/load":
+                project = STORE.load_project(payload["name"])
+                return _json_response(
+                    self, HTTPStatus.OK, {"project": project.to_dict(), "state": STORE.state()}
+                )
+            if self.path == "/api/project/import-chiplet-spec":
+                project = STORE.require_project()
+                spec = project.import_chiplet_spec(payload["path"])
+                autosave = STORE.autosave()
+                return _json_response(
+                    self,
+                    HTTPStatus.OK,
+                    {
+                        "spec": {
+                            "chiplets": {
+                                name: {
+                                    "l1": constraint.l1_count,
+                                    "l2": constraint.l2_count,
+                                    "dir": constraint.dir_count,
+                                    "metadata": constraint.metadata,
+                                }
+                                for name, constraint in spec.chiplets.items()
+                            },
+                            "interconnections": spec.allowed_interconnections,
+                            "metadata": spec.metadata,
+                        },
+                        "autosave": autosave,
+                        "state": STORE.state(),
+                    },
+                )
+            if self.path == "/api/project/delete":
+                STORE.delete_project(payload["name"])
+                return _json_response(self, HTTPStatus.OK, STORE.state())
+            if self.path == "/api/chiplets/delete":
+                STORE.delete_chiplet(payload["chiplet_name"])
+                return _json_response(self, HTTPStatus.OK, STORE.state())
+            if self.path == "/api/chiplets/create":
+                project = STORE.require_project()
+                topology = STORE.topology(
+                    **_topology_kwargs_from_payload(
+                        payload,
+                        project.default_link_latency,
+                        project.default_bandwidth,
+                    )
+                )
+                chiplet = project.create_chiplet(
+                    payload["chiplet_name"],
+                    topology,
+                    role=payload.get("network_role", "chiplet"),
+                )
+                autosave = STORE.autosave()
+                return _json_response(
+                    self,
+                    HTTPStatus.OK,
+                    {"chiplet": chiplet.to_dict(), "autosave": autosave, "state": STORE.state()},
+                )
+            if self.path == "/api/chiplets/attach":
+                project = STORE.require_project()
+                routers = payload["routers"]
+                if isinstance(routers, str):
+                    routers = [item.strip() for item in routers.split(",") if item.strip()]
+                if not routers:
+                    raise ValueError("Provide at least one router.")
+                target = routers[0] if len(routers) == 1 else routers
+                project.attach_endpoint(
+                    payload["chiplet_name"],
+                    payload["endpoint_name"],
+                    target,
+                    endpoint_type=payload["endpoint_type"],
+                )
+                STORE.autosave()
+                return _json_response(self, HTTPStatus.OK, STORE.state())
+            if self.path == "/api/chiplets/reset-endpoints":
+                project = STORE.require_project()
+                project.reset_chiplet_endpoints(payload["chiplet_name"])
+                STORE.autosave()
+                return _json_response(self, HTTPStatus.OK, STORE.state())
+            if self.path == "/api/chiplets/add-structure":
+                project = STORE.require_project()
+                topology = STORE.topology(
+                    **_topology_kwargs_from_payload(
+                        payload,
+                        project.default_link_latency,
+                        project.default_bandwidth,
+                    )
+                )
+                mapping = project.add_structure_to_chiplet(
+                    payload["chiplet_name"],
+                    topology,
+                    connections=_parse_connections(payload.get("connections", "")),
+                    bridge_latency=int(
+                        payload.get("bridge_latency", project.default_link_latency)
+                    ),
+                    bridge_bandwidth=int(
+                        payload.get("bridge_bandwidth", project.default_bandwidth)
+                    ),
+                    bridge_weight=1,
+                )
+                STORE.autosave()
+                return _json_response(self, HTTPStatus.OK, {"mapping": mapping, "state": STORE.state()})
+            if self.path == "/api/interconnect":
+                project = STORE.require_project()
+                project.connect_chiplets(
+                    payload["left_chiplet"],
+                    payload["left_router"],
+                    payload["right_chiplet"],
+                    payload["right_router"],
+                    latency=int(payload.get("latency", project.default_link_latency)),
+                    bandwidth=int(payload.get("bandwidth", project.default_bandwidth)),
+                    weight=1,
+                )
+                STORE.autosave()
+                return _json_response(self, HTTPStatus.OK, STORE.state())
+            if self.path == "/api/intraconnect":
+                project = STORE.require_project()
+                project.connect_within_chiplet(
+                    payload["chiplet_name"],
+                    payload["left_router"],
+                    payload["right_router"],
+                    latency=int(payload.get("latency", project.default_link_latency)),
+                    bandwidth=int(payload.get("bandwidth", project.default_bandwidth)),
+                    weight=1,
+                )
+                STORE.autosave()
+                return _json_response(self, HTTPStatus.OK, STORE.state())
+            if self.path == "/api/stacks/create":
+                project = STORE.require_project()
+                networks = payload.get("networks", [])
+                if isinstance(networks, str):
+                    networks = [item.strip() for item in networks.split(",") if item.strip()]
+                replace_stack_name = payload.get("replace_stack_name")
+                if replace_stack_name and replace_stack_name != payload["stack_name"]:
+                    project.clear_stack(replace_stack_name)
+                project.create_stack(payload["stack_name"], networks)
+                STORE.autosave()
+                return _json_response(self, HTTPStatus.OK, STORE.state())
+            if self.path == "/api/stacks/clear":
+                project = STORE.require_project()
+                project.clear_stack(payload["stack_name"])
+                STORE.autosave()
+                return _json_response(self, HTTPStatus.OK, STORE.state())
+            if self.path == "/api/validate":
+                project = STORE.require_project()
+                project.validate()
+                gem5_run = STORE.validate_with_gem5()
+                return _json_response(
+                    self,
+                    HTTPStatus.OK,
+                    {
+                        "message": (
+                            "Validation passed.\n"
+                            "gem5 runtime check completed successfully.\n"
+                            f"Run directory: {gem5_run['run_dir']}\n"
+                            f"Console log: {gem5_run['console_log']}\n"
+                            f"Config: {gem5_run['config_ini']}\n"
+                            f"Stats: {gem5_run['stats_txt']}"
+                        ),
+                        "state": STORE.state(),
+                        "system_dot": system_dot(project),
+                        "gem5_preview": project.to_flat_network().to_dict(),
+                        "gem5_run": gem5_run,
+                    },
+                )
+            if self.path == "/api/export":
+                result = STORE.export()
+                return _json_response(self, HTTPStatus.OK, result)
+            return _json_response(
+                self, HTTPStatus.NOT_FOUND, {"error": f"Unknown path {self.path}"}
+            )
+        except Exception as exc:
+            return _json_response(
+                self,
+                HTTPStatus.BAD_REQUEST,
+                {"error": str(exc)},
+            )
+
+    def log_message(self, format, *args):
+        return
+
+    def _serve_static(self, filename: str, content_type: str):
+        body = (STATIC_ROOT / filename).read_bytes()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _extension_preview(self, query: str):
+        params = parse_qs(query)
+        project = STORE.require_project()
+        topology = STORE.topology(
+            **_topology_kwargs_from_query(
+                params,
+                project.default_link_latency,
+                project.default_bandwidth,
+            )
+        )
+        chiplet_name = params["chiplet"][0]
+        preview = project.extension_preview(chiplet_name, topology)
+        preview["existing_dot"] = chiplet_dot(project, chiplet_name)
+        preview["addition_dot"] = template_dot(topology)
+        preview["existing_svg"] = _dot_to_svg(preview["existing_dot"])
+        preview["addition_svg"] = _dot_to_svg(preview["addition_dot"])
+        return _json_response(self, HTTPStatus.OK, preview)
+
+    def _template_preview(self, query: str):
+        params = parse_qs(query)
+        project = STORE.require_project()
+        topology = STORE.topology(
+            **_topology_kwargs_from_query(
+                params,
+                project.default_link_latency,
+                project.default_bandwidth,
+            )
+        )
+        return _json_response(
+            self,
+            HTTPStatus.OK,
+            {
+                "template": topology.to_dict(),
+                "dot": template_dot(topology),
+                "svg": _dot_to_svg(template_dot(topology)),
+            },
+        )
+
+    def _chiplet_svg(self, query: str):
+        params = parse_qs(query)
+        project = STORE.require_project()
+        chiplet_name = params["chiplet"][0]
+        svg = _dot_to_svg(chiplet_dot(project, chiplet_name))
+        return _json_response(self, HTTPStatus.OK, {"svg": svg})
+
+    def _system_svg(self):
+        project = STORE.require_project()
+        svg = _dot_to_svg(system_dot(project))
+        return _json_response(self, HTTPStatus.OK, {"svg": svg})
+
+    def _template_svg(self, query: str):
+        params = parse_qs(query)
+        project = STORE.require_project()
+        topology = STORE.topology(
+            **_topology_kwargs_from_query(
+                params,
+                project.default_link_latency,
+                project.default_bandwidth,
+            )
+        )
+        svg = _dot_to_svg(template_dot(topology))
+        return _json_response(self, HTTPStatus.OK, {"svg": svg})
+
+    def _flat_svg(self):
+        project = STORE.require_project()
+        svg = _dot_to_svg(flat_network_dot(project.to_flat_network()))
+        return _json_response(self, HTTPStatus.OK, {"svg": svg})
+
+    def _trace_demo(self, query: str):
+        params = parse_qs(query)
+        run_name = params.get("run", ["garnet_mesh_4x4_two_flits"])[0]
+        mode = params.get("mode", ["focused"])[0]
+        trace_path = M5OUT_ROOT / run_name / TRACE_SETTINGS.flit_trace_filename
+        if not trace_path.exists():
+            raise FileNotFoundError(f"Trace not found: {trace_path}")
+        cache_key = (str(trace_path), trace_path.stat().st_mtime_ns, trace_path.stat().st_size)
+        cached = TRACE_CACHE.get(cache_key)
+        if cached is None:
+            events = parse_flit_trace(trace_path)
+            summary = summarize_flit_trace(events)
+            cached = {
+                "summary": summary,
+                "events": [event.to_dict() for event in events],
+            }
+            TRACE_CACHE.clear()
+            TRACE_CACHE[cache_key] = cached
+        events = cached["events"]
+        if mode == "focused":
+            sampled = set(cached["summary"].get("sampled_flits", []))
+            events = [event for event in events if event.get("flit_key") in sampled]
+        elif mode != "overall":
+            raise ValueError("Trace mode must be 'focused' or 'overall'.")
+        return _json_response(
+            self,
+            HTTPStatus.OK,
+            {
+                "run_name": run_name,
+                "mode": mode,
+                "trace_path": str(trace_path),
+                "summary": cached["summary"],
+                "events": events,
+                "mesh_rows": 4,
+                "mesh_cols": 4,
+            },
+        )
+
+    def _project_visualization_topology(self, query: str):
+        params = parse_qs(query)
+        project_name = params.get("project", [""])[0]
+        if not project_name:
+            raise ValueError("Missing project name.")
+        path = M5OUT_ROOT / project_name / "visualization_topology.json"
+        if not path.exists():
+            raise FileNotFoundError(f"Visualization topology not found: {path}")
+        return _json_response(
+            self,
+            HTTPStatus.OK,
+            {
+                "project": project_name,
+                "path": str(path),
+                "topology": json.loads(path.read_text()),
+            },
+        )
+
+
+def _parse_connections(raw: str):
+    pairs = []
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        existing, new = stripped.split()
+        pairs.append((existing, new))
+    return pairs
+
+
+def _list_trace_runs():
+    runs = []
+    if not M5OUT_ROOT.exists():
+        return runs
+    for child in sorted(M5OUT_ROOT.iterdir()):
+        if not child.is_dir():
+            continue
+        trace_path = child / TRACE_SETTINGS.flit_trace_filename
+        if trace_path.exists():
+            runs.append(child.name)
+    return runs
+
+
+def run(host: str = WEB_SETTINGS.default_host, port: int = WEB_SETTINGS.default_port):
+    ThreadingHTTPServer.allow_reuse_address = True
+    server = ThreadingHTTPServer((host, port), AppHandler)
+    print(f"Network API web UI: http://{host}:{port}")
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host", default=WEB_SETTINGS.default_host)
+    parser.add_argument("--port", type=int, default=WEB_SETTINGS.default_port)
+    args = parser.parse_args()
+    run(host=args.host, port=args.port)

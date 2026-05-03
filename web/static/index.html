@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Network API Builder</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="page-header">
+    <h1>Multi-Network Builder</h1>
+    <p>Compose networks from reusable router-only structures, attach endpoints later, validate connectivity, and export a gem5-ready network.</p>
+    <p><a href="/trace_demo">Open 4x4 Garnet Flit Trace Demo</a></p>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar">
+      <details id="project-section" class="panel section-card" open>
+        <summary>Projects</summary>
+        <form id="project-form" class="grid-form">
+          <label>Name <input name="name" placeholder="network_project" required></label>
+          <label>Backend
+            <select name="backend">
+              <option value="">Choose one below</option>
+              <option value="simple">simple</option>
+              <option value="garnet">garnet</option>
+            </select>
+          </label>
+          <label id="integration-mode-label" class="garnet-mode-only">Integration Mode
+            <select name="integration_mode">
+              <option value="ruby">ruby</option>
+              <option value="standalone">standalone</option>
+            </select>
+          </label>
+          <label>Default Link Latency <input name="default_link_latency" type="number" min="1" placeholder="2"></label>
+          <label>Default Router Latency <input name="default_router_latency" type="number" min="1" placeholder="1"></label>
+          <label>Default Bandwidth <input name="default_bandwidth" type="number" min="1" placeholder="32"></label>
+          <label>Routing Algorithm <input name="routing_algorithm" value="weight-based" readonly></label>
+          <label class="garnet-only">VCs Per VNet <input name="vcs_per_vnet" type="number" min="1" placeholder="4"></label>
+          <label class="garnet-only">NI Flit Size (bytes) <input name="ni_flit_size" type="number" min="1" placeholder="16"></label>
+          <button type="submit">Create New Project</button>
+        </form>
+        <form id="import-chiplet-spec-form" class="grid-form top-gap">
+          <label>Chiplet API Spec Path
+            <input name="path" placeholder="/home/raymond9231/gem5/network_api_baseline/examples/chiplet/chiplet_spec_example.json">
+          </label>
+          <button type="submit">Import Chiplet Spec</button>
+        </form>
+        <h3>Saved</h3>
+        <div id="saved-projects" class="saved-list"></div>
+      </details>
+
+      <section class="panel">
+        <h2>Status</h2>
+        <div id="project-summary" class="summary-box"></div>
+        <div class="quick-actions">
+          <button type="button" data-open="create-chiplet-section">Build Another Network</button>
+          <button type="button" data-open="attach-section" id="attach-quick-action">Attach Endpoints</button>
+          <button type="button" data-open="addon-section">Network Add-Ons</button>
+          <button type="button" data-open="intraconnect-section">Intraconnect Network</button>
+          <button type="button" data-open="interconnect-section">Interconnect Networks</button>
+          <button type="button" data-open="stack-section">Stack Networks</button>
+        </div>
+        <div id="warnings" class="warning-box"></div>
+        <pre id="messages" class="messages"></pre>
+      </section>
+
+      <section id="preview-stack" class="preview-stack">
+        <section class="panel preview-panel preview-stack-panel">
+          <div class="preview-mini-header">
+            <h2>Network Preview</h2>
+            <select id="chiplet-preview-select">
+              <option value="">Nothing to choose yet</option>
+            </select>
+          </div>
+          <div id="chiplet-graphs" class="compact-chiplet-list"></div>
+        </section>
+
+        <section id="addon-preview-panel" class="panel preview-panel preview-stack-panel addon-preview-panel hidden-block">
+          <div class="preview-mini-header">
+            <h2>Add-On Preview</h2>
+          </div>
+          <div id="addon-template-graph" class="graph-box small-graph"></div>
+        </section>
+      </section>
+    </aside>
+
+    <section class="workspace">
+      <section class="panel preview-panel">
+        <div class="preview-header">
+          <div class="preview-copy">
+            <h2 id="preview-title">Combined Preview</h2>
+            <p id="preview-subtitle">All networks plus inter-network links.</p>
+          </div>
+          <div class="preview-controls">
+            <div class="tab-row">
+              <button type="button" id="combined-preview-tab" class="tab-button active">Composed Preview</button>
+              <button type="button" id="gem5-preview-tab" class="tab-button" disabled>gem5-Mapped Preview</button>
+              <button type="button" id="stack-preview-tab" class="tab-button">Stack View</button>
+            </div>
+            <div class="button-row">
+              <button type="button" id="validate-button">Validate</button>
+              <button type="button" id="export-button">Save Project</button>
+            </div>
+          </div>
+        </div>
+        <div id="system-graph" class="graph-box medium-graph"></div>
+      </section>
+
+      <details id="create-chiplet-section" class="panel section-card" open>
+        <summary>Build Network</summary>
+        <form id="chiplet-form" class="grid-form">
+          <label>Network Name <input name="chiplet_name" placeholder="A" required></label>
+          <label>Network Role
+            <select name="network_role">
+              <option value="chiplet">chiplet</option>
+              <option value="interposer">interposer</option>
+            </select>
+          </label>
+          <label>Topology
+            <select name="topology">
+              <option value="">Choose one below</option>
+              <option value="ring">ring</option>
+              <option value="line">line</option>
+              <option value="mesh">mesh</option>
+              <option value="star">star</option>
+            </select>
+          </label>
+          <label class="nodes-field">Nodes <input name="nodes" type="number" min="2" placeholder="4"></label>
+          <label class="mesh-field hidden-block">Length <input name="length" type="number" min="2" placeholder="4"></label>
+          <label class="mesh-field hidden-block">Width <input name="width" type="number" min="2" placeholder="4"></label>
+          <label>Latency <input name="latency" type="number" min="1" placeholder="2"></label>
+          <label>Bandwidth <input name="bandwidth" type="number" min="1" placeholder="32"></label>
+          <button type="submit">Create Network</button>
+        </form>
+        <div class="pair-builder top-gap">
+          <label>Delete Existing Network
+            <select id="delete-chiplet-select">
+              <option value="">Nothing to choose yet</option>
+            </select>
+          </label>
+          <button type="button" id="delete-chiplet-button">Delete Network</button>
+        </div>
+      </details>
+
+      <details id="attach-section" class="panel section-card">
+        <summary id="attach-section-title">Attach Endpoints</summary>
+        <form id="attach-form" class="grid-form">
+          <label>Network
+            <select name="chiplet_name" id="attach-chiplet-select">
+              <option value="">Nothing to choose yet</option>
+            </select>
+          </label>
+          <label>Endpoint Role
+            <select name="endpoint_role" id="attach-endpoint-role">
+              <option value="">Choose one below</option>
+            </select>
+          </label>
+          <div>
+            <div class="field-label">Choose Router(s)</div>
+            <div class="button-row">
+              <button type="button" id="attach-add-all-button">Add All Routers</button>
+            </div>
+            <div id="attach-router-picker" class="router-picker">Nothing to choose yet.</div>
+          </div>
+          <button type="submit" id="attach-submit-button">Attach Endpoint</button>
+        </form>
+        <div class="pair-builder top-gap">
+          <label id="reset-endpoints-label">Reset Endpoints For Network
+            <select id="reset-endpoints-chiplet-select">
+              <option value="">Nothing to choose yet</option>
+            </select>
+          </label>
+          <button type="button" id="reset-endpoints-button">Reset Endpoints</button>
+        </div>
+        <p id="attach-hint" class="hint"></p>
+      </details>
+
+      <details id="addon-section" class="panel section-card">
+        <summary>Extend Existing Network</summary>
+        <div id="addon-chiplet-chooser" class="grid-form compact-form">
+          <label>Network
+            <select id="preview-addon-chiplet">
+              <option value="">Nothing to choose yet</option>
+            </select>
+          </label>
+          <button type="button" id="select-addon-chiplet-button">Use This Network</button>
+        </div>
+
+        <div id="addon-active-chiplet" class="chiplet-card hidden-block">
+          <div class="current-chiplet-row">
+            <strong id="addon-current-chiplet-label">Current network:</strong>
+            <button type="button" id="change-addon-chiplet-button">Change Network</button>
+          </div>
+          <p class="subtle no-bottom">The network preview now shows the fixed existing structure. Define and preview the new structure below, then connect it back to this network.</p>
+        </div>
+
+        <form id="preview-addon-form" class="grid-form compact-form hidden-block">
+          <label>Topology
+            <select name="topology" id="preview-addon-topology">
+              <option value="">Choose one below</option>
+              <option value="ring">ring</option>
+              <option value="line">line</option>
+              <option value="mesh">mesh</option>
+              <option value="star">star</option>
+            </select>
+          </label>
+          <label class="nodes-field">Nodes <input name="nodes" id="preview-addon-nodes" type="number" min="2" placeholder="4"></label>
+          <label class="mesh-field hidden-block">Length <input name="length" id="preview-addon-length" type="number" min="2" placeholder="4"></label>
+          <label class="mesh-field hidden-block">Width <input name="width" id="preview-addon-width" type="number" min="2" placeholder="4"></label>
+          <label>Latency <input name="latency" type="number" min="1" placeholder="2"></label>
+          <label>Bandwidth <input name="bandwidth" type="number" min="1" placeholder="32"></label>
+          <button type="submit">Preview New Structure</button>
+        </form>
+
+        <form id="addon-form" class="grid-form addon-form">
+          <input type="hidden" name="chiplet_name" id="addon-chiplet-select">
+          <input type="hidden" name="topology" id="addon-topology-select">
+          <input type="hidden" name="nodes" id="addon-nodes-input">
+          <input type="hidden" name="length" id="addon-length-input">
+          <input type="hidden" name="width" id="addon-width-input">
+          <input type="hidden" name="latency" id="addon-latency-input">
+          <input type="hidden" name="bandwidth" id="addon-bandwidth-input">
+          <div id="addon-structure-summary" class="chiplet-card hidden-block">
+            <strong>New structure</strong>
+            <p id="addon-structure-summary-text" class="subtle no-bottom">Nothing to choose yet.</p>
+          </div>
+          <div class="pair-builder">
+            <label>Bridge Latency <input name="bridge_latency" type="number" min="1" placeholder="2"></label>
+            <label>Bridge Bandwidth <input name="bridge_bandwidth" type="number" min="1" placeholder="32"></label>
+            <label>Existing Router
+              <select id="addon-existing-router">
+                <option value="">Nothing to choose yet</option>
+              </select>
+            </label>
+            <label>New Structure Router
+              <select id="addon-new-router">
+                <option value="">Nothing to choose yet</option>
+              </select>
+            </label>
+            <button type="button" id="addon-add-pair">Add Bridge Pair</button>
+          </div>
+          <div id="addon-pairs" class="pair-list"></div>
+          <textarea name="connections" id="addon-connections" hidden></textarea>
+          <button type="submit">Merge Add-On Into Network</button>
+        </form>
+      </details>
+
+      <details id="intraconnect-section" class="panel section-card">
+        <summary>Intraconnect Network</summary>
+        <form id="intraconnect-form" class="grid-form">
+          <label>Network
+            <select name="chiplet_name" id="intraconnect-chiplet-select">
+              <option value="">Nothing to choose yet</option>
+            </select>
+          </label>
+          <label>Left Router
+            <select name="left_router" id="intraconnect-left-router-select">
+              <option value="">Nothing to choose yet</option>
+            </select>
+          </label>
+          <label>Right Router
+            <select name="right_router" id="intraconnect-right-router-select">
+              <option value="">Nothing to choose yet</option>
+            </select>
+          </label>
+          <label>Latency <input name="latency" type="number" min="1" placeholder="2"></label>
+          <label>Bandwidth <input name="bandwidth" type="number" min="1" placeholder="32"></label>
+          <button type="submit">Add Link</button>
+        </form>
+      </details>
+
+      <details id="interconnect-section" class="panel section-card">
+        <summary>Interconnect Networks</summary>
+        <form id="interconnect-form" class="grid-form">
+          <label>Left Network
+            <select name="left_chiplet" id="left-chiplet-select">
+              <option value="">Nothing to choose yet</option>
+            </select>
+          </label>
+          <label>Left Router
+            <select name="left_router" id="left-router-select">
+              <option value="">Nothing to choose yet</option>
+            </select>
+          </label>
+          <label>Right Network
+            <select name="right_chiplet" id="right-chiplet-select">
+              <option value="">Nothing to choose yet</option>
+            </select>
+          </label>
+          <label>Right Router
+            <select name="right_router" id="right-router-select">
+              <option value="">Nothing to choose yet</option>
+            </select>
+          </label>
+          <label>Latency <input name="latency" type="number" min="1" placeholder="6"></label>
+          <label>Bandwidth <input name="bandwidth" type="number" min="1" placeholder="16"></label>
+          <button type="submit">Add Inter-Network Link</button>
+        </form>
+      </details>
+
+      <details id="stack-section" class="panel section-card">
+        <summary>Stack Networks</summary>
+        <form id="stack-form" class="grid-form">
+          <label>Edit Existing Stack
+            <select id="stack-select">
+              <option value="">Create new stack</option>
+            </select>
+          </label>
+          <label>Stack Name <input name="stack_name" placeholder="stack0" required></label>
+          <div class="pair-builder">
+            <label>Add Network Layer
+              <select id="stack-network-select">
+                <option value="">Nothing to choose yet</option>
+              </select>
+            </label>
+            <button type="button" id="stack-add-network-button">Add Layer Above</button>
+          </div>
+          <div>
+            <div class="field-label">Bottom-to-top order. Drag rows to reorder.</div>
+            <div id="stack-draft-list" class="pair-list">Nothing to choose yet.</div>
+          </div>
+          <div class="button-row">
+            <button type="submit">Save Stack</button>
+            <button type="button" id="stack-clear-draft-button">New Stack Draft</button>
+          </div>
+        </form>
+        <h3>Existing Stacks</h3>
+        <div id="stack-list" class="pair-list"></div>
+      </details>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+{
+  "gem5_root": "/home/raymond9231/gem5",
+  "gem5_patch_root": "/home/raymond9231/gem5-pure",
+  "output_root": "/home/raymond9231/gem5/network_api_baseline/output",
+  "gem5_bin": "/home/raymond9231/gem5/build/X86/gem5.opt",
+  "gem5_build": "scons build/NULL/gem5.debug PROTOCOL=Garnet_standalone",
+  "threads_binary": "/home/raymond9231/gem5/tests/test-progs/threads/bin/x86/linux/threads",
+  "web": {
+    "default_host": "127.0.0.1",
+    "default_port": 8000
+  },
+  "trace": {
+    "busiest_interval_ticks": 10000,
+    "focused_flit_limit": 10
+  },
+  "visualization": {
+    "focused_flit_limit": 10,
+    "ui_port": 8000
+  }
+}
