@@ -69,6 +69,25 @@ netapi --unpatch
 netapi --launch
 ```
 
+## Helper scripts
+
+Two root-level helpers are included for project/trace management:
+
+- `convert_topology_to_api_project.py`
+  - converts a topology source (`generated_network.py`, `project.json`,
+    `visualization_topology.json`, or an existing project folder) into a valid
+    API-loadable project under `output/`
+- `manage_topology_trace_logs.py`
+  - publishes, lists, and removes UI-visible trace runs for a chosen project
+
+Examples:
+
+```bash
+python3 convert_topology_to_api_project.py /path/to/generated_network.py --name my_project
+python3 manage_topology_trace_logs.py add --project my_project --source /path/to/run_dir --run-label ir_0.1500
+python3 manage_topology_trace_logs.py list --project my_project
+```
+
 ## Native gem5 patch flow
 
 Apply the native Garnet flit-trace patch:

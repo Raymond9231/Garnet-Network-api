@@ -673,7 +673,7 @@ svg {
 
 .trace-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.8fr) minmax(320px, 0.9fr);
+  grid-template-columns: minmax(0, 1.65fr) minmax(320px, 0.95fr);
   gap: 20px;
   padding: 0 24px 24px;
   align-items: start;
@@ -682,6 +682,8 @@ svg {
 .trace-sidebar {
   display: grid;
   gap: 20px;
+  align-content: start;
+  min-width: 0;
 }
 
 .trace-graph-box {
@@ -694,7 +696,7 @@ svg {
 
 .trace-chiplet-triptych {
   display: grid;
-  grid-template-columns: minmax(220px, 0.8fr) minmax(0, 1.9fr) minmax(220px, 0.8fr);
+  grid-template-columns: minmax(220px, 0.9fr) minmax(320px, 1.8fr) minmax(220px, 0.9fr);
   gap: 14px;
   align-items: start;
 }
@@ -724,17 +726,24 @@ svg {
   display: grid;
   gap: 8px;
   margin-top: 16px;
+  min-width: 0;
 }
 
 .trace-system-graph {
   min-height: 320px;
-  overflow: hidden;
+  overflow: auto;
+  justify-content: flex-start;
+  align-items: flex-start;
+  padding: 10px 12px;
+  overscroll-behavior: contain;
 }
 
 .trace-system-graph svg {
-  width: 100%;
+  width: auto;
+  min-width: 100%;
   height: auto;
-  max-height: 560px;
+  max-height: none;
+  flex: 0 0 auto;
 }
 
 .system-group {
@@ -877,17 +886,25 @@ svg {
 
 .trace-controls {
   display: grid;
-  grid-template-columns: 170px 160px 260px 1fr;
+  grid-template-columns: repeat(4, minmax(160px, 1fr));
   gap: 16px;
   margin-top: 16px;
 }
 
 .trace-source-controls {
   display: grid;
-  grid-template-columns: minmax(220px, 1fr) minmax(220px, 1fr) auto;
+  grid-template-columns: minmax(220px, 1fr) minmax(220px, 1fr) minmax(180px, auto);
   gap: 12px;
   align-items: end;
   margin: 14px 0;
+}
+
+.trace-source-controls button,
+.trace-controls label,
+.trace-source-controls label,
+.trace-sidebar .panel,
+.trace-visual-panel {
+  min-width: 0;
 }
 
 .trace-interval-strip {
@@ -1390,6 +1407,42 @@ svg {
 @media (max-width: 900px) {
   .trace-controls {
     grid-template-columns: 1fr 1fr;
+  }
+
+  .trace-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .trace-chiplet-triptych {
+    grid-template-columns: 1fr;
+  }
+
+  .trace-source-controls {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 1450px) {
+  .trace-chiplet-triptych {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .trace-pane-center {
+    order: -1;
+  }
+
+  .trace-graph-box {
+    min-height: 480px;
+  }
+
+  .trace-pane-graph {
+    min-height: 280px;
+  }
+}
+
+@media (max-width: 1200px) {
+  .trace-controls {
+    grid-template-columns: repeat(2, minmax(160px, 1fr));
   }
 
   .trace-layout {

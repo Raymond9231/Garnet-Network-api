@@ -8,6 +8,8 @@ Structure:
   Import and restriction examples for chiplet-side specifications.
 - `projects/`
   Complete project builders that export runnable network-api designs.
+  The main maintained standalone generator is
+  `projects/generate_kite_topologies.py`.
 
 Removed:
 

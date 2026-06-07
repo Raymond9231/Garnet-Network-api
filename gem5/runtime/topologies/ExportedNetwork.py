@@ -3,7 +3,7 @@ import os
 import sys
 from pathlib import Path
 
-from topologies.BaseTopology import SimpleTopology
+from configs.topologies.BaseTopology import SimpleTopology
 
 from network_api_baseline.gem5.adapter import (
     build_garnet_topology,
@@ -54,10 +54,12 @@ class ExportedNetwork(SimpleTopology):
             network.vcs_per_vnet = abstract_network.vcs_per_vnet
             network.ni_flit_size = abstract_network.ni_flit_size
             network.routing_algorithm = options.routing_algorithm
-            network.flit_trace_enable = abstract_network.garnet_flit_trace_enable
-            network.flit_trace_filename = (
-                abstract_network.garnet_flit_trace_filename
-            )
+            if hasattr(network, "flit_trace_enable"):
+                network.flit_trace_enable = abstract_network.garnet_flit_trace_enable
+            if hasattr(network, "flit_trace_filename"):
+                network.flit_trace_filename = (
+                    abstract_network.garnet_flit_trace_filename
+                )
             build_garnet_topology(
                 abstract_network=abstract_network,
                 controllers=self.nodes,

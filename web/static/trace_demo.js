@@ -33,22 +33,39 @@ let selectedProjectName = "";
 let selectedRunName = "";
 
 async function loadTraceDemo() {
-  const [projectsResponse, runsResponse] = await Promise.all([
-    fetch("/api/projects"),
-    fetch("/api/trace-runs"),
-  ]);
+  const projectsResponse = await fetch("/api/projects");
   const projectsPayload = await projectsResponse.json();
-  const runsPayload = await runsResponse.json();
   const projects = projectsPayload.projects || [];
-  const runs = runsPayload.runs || [];
 
   selectedProjectName =
     QUERY_PROJECT || (projects.includes("2chip2ring") ? "2chip2ring" : projects[0] || "");
+  let runs = await fetchTraceRunsForProject(selectedProjectName);
+  if (!runs.length && !QUERY_PROJECT) {
+    for (const project of projects) {
+      const candidateRuns = await fetchTraceRunsForProject(project);
+      if (candidateRuns.length) {
+        selectedProjectName = project;
+        runs = candidateRuns;
+        break;
+      }
+    }
+  }
   selectedRunName =
-    QUERY_TRACE_RUN || (runs.includes("2chip2ring_trace") ? "2chip2ring_trace" : runs[0] || DEFAULT_TRACE_RUN);
+    QUERY_TRACE_RUN || (runs.includes("2chip2ring_trace") ? "2chip2ring_trace" : runs[0] || "");
 
   populateTraceSourceSelects(projects, runs);
+  if (!selectedRunName) {
+    document.getElementById("trace-summary").textContent = "No trace logs available for the selected topology.";
+    return;
+  }
   await loadSelectedTraceData();
+}
+
+async function fetchTraceRunsForProject(projectName) {
+  const query = projectName ? `?project=${encodeURIComponent(projectName)}` : "";
+  const runsResponse = await fetch(`/api/trace-runs${query}`);
+  const runsPayload = await runsResponse.json();
+  return runsPayload.runs || [];
 }
 
 async function loadSelectedTraceData() {
@@ -63,7 +80,9 @@ async function loadSelectedTraceData() {
   overallTraceData = null;
   traceData = focusedTraceData;
   flitCatalog = buildFlitCatalog(focusedTraceData.events);
-  if (selectedProjectName) {
+  if (tracePayload.topology) {
+    topology = normalizeCustomTopology(tracePayload.topology);
+  } else if (selectedProjectName) {
     const topologyResponse = await fetch(
       `/api/project-visualization-topology?project=${encodeURIComponent(selectedProjectName)}`
     );
@@ -111,7 +130,6 @@ function populateTraceSourceSelects(projects, runs) {
   const projectSelect = document.getElementById("trace-project-select");
   const runSelect = document.getElementById("trace-run-select");
   projectSelect.innerHTML = "";
-  runSelect.innerHTML = "";
 
   if (!projects.length) {
     const option = document.createElement("option");
@@ -128,10 +146,15 @@ function populateTraceSourceSelects(projects, runs) {
     });
   }
 
+  populateRunSelect(runSelect, runs);
+}
+
+function populateRunSelect(runSelect, runs) {
+  runSelect.innerHTML = "";
   if (!runs.length) {
     const option = document.createElement("option");
     option.value = "";
-    option.textContent = "No trace logs";
+    option.textContent = "No trace logs for this topology";
     runSelect.appendChild(option);
   } else {
     runs.forEach((run) => {
@@ -206,10 +229,23 @@ function initializeTraceControls() {
   });
   projectSelect.value = selectedProjectName;
   runSelect.value = selectedRunName;
+  projectSelect.addEventListener("change", async () => {
+    selectedProjectName = projectSelect.value;
+    const runs = await fetchTraceRunsForProject(selectedProjectName);
+    if (!runs.includes(selectedRunName)) {
+      selectedRunName = runs[0] || "";
+    }
+    populateRunSelect(runSelect, runs);
+    runSelect.value = selectedRunName;
+  });
   loadSelectionButton.onclick = async () => {
     stopPlayback();
     selectedProjectName = projectSelect.value;
     selectedRunName = runSelect.value;
+    if (!selectedRunName) {
+      document.getElementById("trace-summary").textContent = "No trace logs available for the selected topology.";
+      return;
+    }
     await loadSelectedTraceData();
   };
 
@@ -1017,7 +1053,16 @@ function drawSystemOverview(mount, state, eventIndex) {
   const layout = systemGroupLayout();
   const groups = layout.groups;
   const groupById = Object.fromEntries(groups.map((group) => [group.id, group]));
-  const svg = createPaneSvg(layout.width || 980, layout.height || 430);
+  const svgWidth = layout.width || 980;
+  const svgHeight = layout.height || 430;
+  mount.dataset.systemLayout = layout.stacked ? "stacked" : "grouped";
+  const svg = createPaneSvg(svgWidth, svgHeight);
+  svg.classList.add("trace-system-overview-svg");
+  svg.style.width = `${svgWidth}px`;
+  svg.style.minWidth = `${svgWidth}px`;
+  svg.style.maxWidth = "none";
+  svg.style.height = "auto";
+  svg.setAttribute("preserveAspectRatio", "xMinYMin meet");
   const defs = svg.querySelector("defs");
   const blur = document.createElementNS(svg.namespaceURI, "filter");
   blur.setAttribute("id", "system-thermal-blur");

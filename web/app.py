@@ -20,7 +20,12 @@ from network_api_baseline.core.visualization import (
     system_dot,
     template_dot,
 )
-from network_api_baseline.core.flit_trace import parse_flit_trace, summarize_flit_trace
+from network_api_baseline.core.flit_trace import (
+    load_trace_payload,
+    parse_flit_trace,
+    summarize_flit_trace,
+    visual_trace_bundle_path,
+)
 
 from .store import ProjectStore
 
@@ -120,8 +125,11 @@ class AppHandler(BaseHTTPRequestHandler):
                     self, HTTPStatus.OK, {"projects": STORE.list_projects()}
                 )
             if parsed.path == "/api/trace-runs":
+                params = parse_qs(parsed.query)
                 return _json_response(
-                    self, HTTPStatus.OK, {"runs": _list_trace_runs()}
+                    self,
+                    HTTPStatus.OK,
+                    {"runs": _list_trace_runs(params.get("project", [""])[0])},
                 )
             if parsed.path == "/api/topologies":
                 return _json_response(
@@ -443,16 +451,30 @@ class AppHandler(BaseHTTPRequestHandler):
         run_name = params.get("run", ["garnet_mesh_4x4_two_flits"])[0]
         mode = params.get("mode", ["focused"])[0]
         trace_path = M5OUT_ROOT / run_name / TRACE_SETTINGS.flit_trace_filename
-        if not trace_path.exists():
+        bundle_path = visual_trace_bundle_path(trace_path)
+        selected_path = bundle_path if bundle_path.exists() else trace_path
+        if not selected_path.exists():
             raise FileNotFoundError(f"Trace not found: {trace_path}")
-        cache_key = (str(trace_path), trace_path.stat().st_mtime_ns, trace_path.stat().st_size)
+        cache_key = (
+            str(selected_path),
+            selected_path.stat().st_mtime_ns,
+            selected_path.stat().st_size,
+        )
         cached = TRACE_CACHE.get(cache_key)
         if cached is None:
-            events = parse_flit_trace(trace_path)
-            summary = summarize_flit_trace(events)
+            payload = load_trace_payload(selected_path)
+            events = payload.get("events")
+            summary = payload.get("summary")
+            if events is None or summary is None:
+                parsed_events = parse_flit_trace(selected_path)
+                events = [event.to_dict() for event in parsed_events]
+                summary = summarize_flit_trace(parsed_events)
             cached = {
                 "summary": summary,
-                "events": [event.to_dict() for event in events],
+                "events": events,
+                "topology": payload.get("topology"),
+                "metadata": payload.get("metadata", {}),
+                "trace_source": payload.get("source_trace_path", str(trace_path)),
             }
             TRACE_CACHE.clear()
             TRACE_CACHE[cache_key] = cached
@@ -468,9 +490,12 @@ class AppHandler(BaseHTTPRequestHandler):
             {
                 "run_name": run_name,
                 "mode": mode,
-                "trace_path": str(trace_path),
+                "trace_path": str(selected_path),
+                "source_trace_path": cached.get("trace_source", str(trace_path)),
                 "summary": cached["summary"],
                 "events": events,
+                "topology": cached.get("topology"),
+                "metadata": cached.get("metadata", {}),
                 "mesh_rows": 4,
                 "mesh_cols": 4,
             },
@@ -506,7 +531,43 @@ def _parse_connections(raw: str):
     return pairs
 
 
-def _list_trace_runs():
+def _project_trace_tokens(project_name: str):
+    tokens = set()
+    if not project_name:
+        return tokens
+    tokens.add(project_name)
+    if project_name.startswith("kite_n"):
+        parts = project_name.split("_", 2)
+        if len(parts) == 3 and parts[1].startswith("n"):
+            n_value = parts[1][1:]
+            family = parts[2]
+            tokens.add(f"{family}__n{n_value}")
+            tokens.add(f"trace_{family}__n{n_value}")
+    path = M5OUT_ROOT / project_name / "visualization_topology.json"
+    if path.exists():
+        try:
+            payload = json.loads(path.read_text())
+            metadata_project = payload.get("metadata", {}).get("project")
+            if metadata_project:
+                tokens.add(metadata_project)
+        except Exception:
+            pass
+    return {token for token in tokens if token}
+
+
+def _trace_run_matches_project(run_dir: Path, project_name: str):
+    if not project_name:
+        return True
+    if run_dir.parent == M5OUT_ROOT / project_name:
+        return True
+    run_name = run_dir.name
+    for token in _project_trace_tokens(project_name):
+        if token in run_name:
+            return True
+    return False
+
+
+def _list_trace_runs(project_name: str = ""):
     runs = []
     if not M5OUT_ROOT.exists():
         return runs
@@ -514,7 +575,9 @@ def _list_trace_runs():
         if not child.is_dir():
             continue
         trace_path = child / TRACE_SETTINGS.flit_trace_filename
-        if trace_path.exists():
+        if not _trace_run_matches_project(child, project_name):
+            continue
+        if trace_path.exists() or visual_trace_bundle_path(trace_path).exists():
             runs.append(child.name)
     return runs
 
