@@ -1,5 +1,70 @@
 # Network Builder API and Visualization Tool
 
+## Current Status
+
+This repository currently has two major surfaces:
+
+- the **builder API**
+- the **visualization tool**
+
+They are not at the same maturity level.
+
+### Builder API
+
+What has been met:
+
+- building multi-chiplet and interposer projects and saving them as valid API projects
+- composing systems from reusable router-only templates such as `mesh`, `ring`, `line`, and `star`
+- extending existing chiplets and adding intra-chiplet or inter-chiplet links
+- attaching endpoint roles such as `l1`, `l2`, `dir`, and `mem`
+- preserving stack metadata for vertically organized packages
+- loading saved projects from `output/`
+- exporting:
+  - `project.json`
+  - `generated_network.py`
+  - `visualization_topology.json`
+- preserving chiplet, interconnect, endpoint, role, and stack metadata in saved projects
+- supporting gem5/Garnet-oriented export flows
+- supporting helper-based conversion and trace publishing workflows
+- supporting explicit link latency, bandwidth, and weight in the code-side project model
+
+What has not been fully met:
+
+- the web UI is still template-driven rather than a full arbitrary-topology editor
+- direct link-weight editing is not exposed in the web UI even though the code API supports it
+- builder validation is still light compared with a full topology regression suite
+- no formal automated test suite for builder correctness
+- no guarantee that every arbitrary external/generated topology can be reconstructed into a semantically complete project
+- no single end-to-end validation command that proves all builder workflows
+
+### Visualization Tool
+
+What has been met:
+
+- loading saved topology projects
+- loading published trace runs
+- filtering trace runs by selected topology
+- supporting multiple runs for the same topology as separate selectable entries
+- reading both raw trace logs and `.visual.json` bundles
+- showing focused replay, overall replay, event details, and router/chiplet inspection
+- showing system-level and chiplet-level views useful for chiplet traffic debugging
+
+What has not been fully met:
+
+- arbitrary packet/flit selection is not exposed directly in the UI; focused replay still depends on sampled flits from the busiest interval
+- the visualization UI is a viewer, not a run-control surface for launching or sweeping experiments
+- topology structure is not yet rendered robustly enough in all cases
+- there are no automated frontend or visual regression tests
+- the trace UI still depends on published run wrappers under the API `output/` root
+
+### Practical Summary
+
+- the **code-side builder/export path** is already strong enough for nontrivial chiplet systems
+- the **web builder** is practical for structured composition work, but not yet a fully general chiplet-topology editor
+- the **trace ingestion side** is functional
+- the **visualization side** is useful for inspection and debugging, but still limited for exhaustive packet-level analysis
+- if you are debugging correctness, separate builder/export issues from visualization limitations before assuming the topology or trace bundle is wrong
+
 `network_api_baseline` is a standalone package for:
 
 - building chiplet and interposer network topologies

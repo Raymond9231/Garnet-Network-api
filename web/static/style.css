@@ -731,6 +731,7 @@ svg {
 
 .trace-system-graph {
   min-height: 320px;
+  max-height: min(68vh, 760px);
   overflow: auto;
   justify-content: flex-start;
   align-items: flex-start;
@@ -738,12 +739,17 @@ svg {
   overscroll-behavior: contain;
 }
 
-.trace-system-graph svg {
-  width: auto;
+.trace-system-graph-inner {
+  flex: 0 0 auto;
   min-width: 100%;
+}
+
+.trace-system-graph svg {
+  display: block;
+  width: 100%;
+  min-width: 0;
   height: auto;
   max-height: none;
-  flex: 0 0 auto;
 }
 
 .system-group {

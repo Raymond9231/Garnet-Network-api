@@ -1050,17 +1050,21 @@ function drawSystemOverview(mount, state, eventIndex) {
     return;
   }
 
-  const layout = systemGroupLayout();
+  const layout = buildSystemOverviewLayout();
   const groups = layout.groups;
   const groupById = Object.fromEntries(groups.map((group) => [group.id, group]));
   const svgWidth = layout.width || 980;
   const svgHeight = layout.height || 430;
   mount.dataset.systemLayout = layout.stacked ? "stacked" : "grouped";
   const svg = createPaneSvg(svgWidth, svgHeight);
+  const inner = document.createElement("div");
+  inner.className = "trace-system-graph-inner";
+  inner.style.width = `${svgWidth}px`;
+  inner.style.minWidth = `${Math.min(svgWidth, 960)}px`;
   svg.classList.add("trace-system-overview-svg");
-  svg.style.width = `${svgWidth}px`;
-  svg.style.minWidth = `${svgWidth}px`;
-  svg.style.maxWidth = "none";
+  svg.style.width = "100%";
+  svg.style.minWidth = "0";
+  svg.style.maxWidth = "100%";
   svg.style.height = "auto";
   svg.setAttribute("preserveAspectRatio", "xMinYMin meet");
   const defs = svg.querySelector("defs");
@@ -1073,18 +1077,14 @@ function drawSystemOverview(mount, state, eventIndex) {
   blur.innerHTML = `<feGaussianBlur stdDeviation="18"></feGaussianBlur>`;
   defs.appendChild(blur);
   appendSystemGroupPatterns(defs);
-  appendSystemLayoutDecorations(svg, layout);
+  appendSystemOverviewDecorations(svg, layout);
 
   const scale = getThermalScale();
   const focusState = buildFocusState(eventIndex);
   const nodeHeats = new Map(groups.map((group) => [group.id, systemGroupHeat(group, state, scale)]));
   const nodeHeatRange = systemNodeHeatRange(nodeHeats);
-  const interLinks = topology.links.filter((link) => {
-    const srcGroup = topology.routerToChiplet?.[link.src];
-    const dstGroup = topology.routerToChiplet?.[link.dst];
-    return srcGroup && dstGroup && srcGroup !== dstGroup;
-  });
-  const routedLinks = buildSystemInterLinkRoutes(layout, interLinks);
+  const interLinks = systemOverviewInterLinks();
+  const routedLinks = routeSystemInterLinks(layout, interLinks);
 
   groups.forEach((group) => appendSystemGroupGlow(svg, group, state, scale));
   interLinks.forEach((link, index) => {
@@ -1093,7 +1093,947 @@ function drawSystemOverview(mount, state, eventIndex) {
     appendSystemInterLink(svg, link, route, state, scale, focusState);
   });
   groups.forEach((group) => appendSystemGroup(svg, group, state, scale, nodeHeats, nodeHeatRange));
-  mount.appendChild(svg);
+  inner.appendChild(svg);
+  mount.appendChild(inner);
+}
+
+function buildSystemOverviewLayout() {
+  const routerPositions = Object.fromEntries(
+    (topology.routers || []).map((router) => [router.id, { x: Number(router.x || 0), y: Number(router.y || 0) }])
+  );
+  const chiplets = (topology.chiplets || [])
+    .filter((chiplet) => Array.isArray(chiplet.routers) && chiplet.routers.length)
+    .map((chiplet) => {
+      const routers = chiplet.routers.filter((routerId) => routerPositions[routerId]);
+      const points = routers.map((routerId) => routerPositions[routerId]);
+      const bounds = systemOverviewBounds(points);
+      return {
+        ...chiplet,
+        role: chiplet.role || "chiplet",
+        routers,
+        rawBounds: bounds,
+        rawWidth: Math.max(1, bounds.maxX - bounds.minX),
+        rawHeight: Math.max(1, bounds.maxY - bounds.minY),
+      };
+    });
+
+  if (!chiplets.length) {
+    return {
+      width: 980,
+      height: 430,
+      groups: [],
+      frames: [],
+      stacked: false,
+      routerPositions: {},
+    };
+  }
+
+  const rawSpacing = estimateSystemRouterSpacing(routerPositions);
+  const rawPadding = Math.max(26, Math.min(72, rawSpacing * 0.22));
+  chiplets.forEach((chiplet) => {
+    chiplet.rawBounds = {
+      minX: chiplet.rawBounds.minX - rawPadding,
+      minY: chiplet.rawBounds.minY - rawPadding,
+      maxX: chiplet.rawBounds.maxX + rawPadding,
+      maxY: chiplet.rawBounds.maxY + rawPadding,
+    };
+    chiplet.rawWidth = chiplet.rawBounds.maxX - chiplet.rawBounds.minX;
+    chiplet.rawHeight = chiplet.rawBounds.maxY - chiplet.rawBounds.minY;
+  });
+  const interLinks = systemOverviewInterLinks();
+  const graph = buildSystemAdjacency(chiplets, interLinks);
+  const sideHints = buildSystemSideHints(chiplets, interLinks, routerPositions);
+  const maxGroupWidth = Math.max(...chiplets.map((chiplet) => chiplet.rawWidth));
+  const maxGroupHeight = Math.max(...chiplets.map((chiplet) => chiplet.rawHeight));
+  const targetBoxWidth = 250;
+  const targetBoxHeight = 180;
+  const scale = Math.max(
+    0.18,
+    Math.min(0.62, Math.min(targetBoxWidth / maxGroupWidth, targetBoxHeight / maxGroupHeight))
+  );
+  const basePlacements = hasExplicitStacks(chiplets)
+    ? placeSystemStackGroups(chiplets)
+    : placeSystemGraphGroups(chiplets, graph, sideHints);
+  const placementExtent = systemOverviewBounds(
+    basePlacements.map((placement) => ({ x: placement.x, y: placement.y }))
+  );
+  const normalizedPlacements = basePlacements.map((placement) => ({
+    ...placement,
+    x: placement.x - placementExtent.minX,
+    y: placement.y - placementExtent.minY,
+  }));
+  const horizontalGap = Math.max(maxGroupWidth * scale + 130, 310);
+  const verticalGap = Math.max(maxGroupHeight * scale + 130, 270);
+  const marginX = 110;
+  const marginY = 110;
+
+  const groups = chiplets.map((chiplet) => {
+    const placement = normalizedPlacements.find((entry) => entry.id === chiplet.id) || { x: 0, y: 0 };
+    const width = chiplet.rawWidth * scale;
+    const height = chiplet.rawHeight * scale;
+    const centerX = marginX + placement.x * horizontalGap;
+    const centerY = marginY + placement.y * verticalGap;
+    return {
+      ...chiplet,
+      x: centerX - width / 2,
+      y: centerY - height / 2,
+      width,
+      height,
+    };
+  });
+
+  const routerLayout = {};
+  groups.forEach((group) => {
+    group.routers.forEach((routerId) => {
+      const point = routerPositions[routerId];
+      if (!point) return;
+      routerLayout[routerId] = {
+        x: group.x + (point.x - group.rawBounds.minX) * scale,
+        y: group.y + (point.y - group.rawBounds.minY) * scale,
+      };
+    });
+  });
+
+  const frames = buildSystemStackFrames(groups);
+  const extents = [
+    ...groups.flatMap((group) => [
+      { x: group.x, y: group.y },
+      { x: group.x + group.width, y: group.y + group.height },
+    ]),
+    ...frames.flatMap((frame) => [
+      { x: frame.x, y: frame.y },
+      { x: frame.x + frame.width, y: frame.y + frame.height },
+    ]),
+  ];
+  const finalExtent = systemOverviewBounds(extents);
+
+  return {
+    width: Math.ceil(finalExtent.maxX + marginX),
+    height: Math.ceil(finalExtent.maxY + 90),
+    groups,
+    frames,
+    stacked: frames.length > 0,
+    scale,
+    routerPositions: routerLayout,
+  };
+}
+
+function systemOverviewBounds(points) {
+  if (!points.length) {
+    return { minX: 0, minY: 0, maxX: 0, maxY: 0 };
+  }
+  return {
+    minX: Math.min(...points.map((point) => point.x)),
+    minY: Math.min(...points.map((point) => point.y)),
+    maxX: Math.max(...points.map((point) => point.x)),
+    maxY: Math.max(...points.map((point) => point.y)),
+  };
+}
+
+function estimateSystemRouterSpacing(routerPositions) {
+  const xs = [...new Set(Object.values(routerPositions).map((point) => point.x).sort((a, b) => a - b))];
+  const ys = [...new Set(Object.values(routerPositions).map((point) => point.y).sort((a, b) => a - b))];
+  const diffs = [];
+  for (let index = 1; index < xs.length; index += 1) {
+    const diff = xs[index] - xs[index - 1];
+    if (diff > 1) diffs.push(diff);
+  }
+  for (let index = 1; index < ys.length; index += 1) {
+    const diff = ys[index] - ys[index - 1];
+    if (diff > 1) diffs.push(diff);
+  }
+  if (!diffs.length) return 120;
+  diffs.sort((a, b) => a - b);
+  return diffs[Math.floor(diffs.length / 2)];
+}
+
+function systemOverviewInterLinks() {
+  if (Array.isArray(topology.interconnectLinks) && topology.interconnectLinks.length) {
+    return topology.interconnectLinks
+      .map((link) => {
+        if (Array.isArray(link) && link.length >= 2) {
+          return { src: link[0], dst: link[1] };
+        }
+        if (link && link.src && link.dst) {
+          return { src: link.src, dst: link.dst };
+        }
+        return null;
+      })
+      .filter(Boolean);
+  }
+  return (topology.links || []).filter((link) => {
+    const srcGroup = topology.routerToChiplet?.[link.src];
+    const dstGroup = topology.routerToChiplet?.[link.dst];
+    return srcGroup && dstGroup && srcGroup !== dstGroup;
+  });
+}
+
+function buildSystemAdjacency(chiplets, interLinks) {
+  const graph = Object.fromEntries(chiplets.map((chiplet) => [chiplet.id, new Set()]));
+  interLinks.forEach((link) => {
+    const srcGroup = topology.routerToChiplet?.[link.src];
+    const dstGroup = topology.routerToChiplet?.[link.dst];
+    if (!srcGroup || !dstGroup || srcGroup === dstGroup) return;
+    graph[srcGroup]?.add(dstGroup);
+    graph[dstGroup]?.add(srcGroup);
+  });
+  return graph;
+}
+
+function buildSystemSideHints(chiplets, interLinks, routerPositions) {
+  const chipletById = Object.fromEntries(chiplets.map((chiplet) => [chiplet.id, chiplet]));
+  const counts = new Map();
+  function addHint(groupId, neighborId, side) {
+    const key = `${groupId}->${neighborId}`;
+    if (!counts.has(key)) {
+      counts.set(key, { top: 0, right: 0, bottom: 0, left: 0 });
+    }
+    counts.get(key)[side] += 1;
+  }
+
+  interLinks.forEach((link) => {
+    const srcGroup = topology.routerToChiplet?.[link.src];
+    const dstGroup = topology.routerToChiplet?.[link.dst];
+    if (!srcGroup || !dstGroup || srcGroup === dstGroup) return;
+    const srcPoint = routerPositions[link.src];
+    const dstPoint = routerPositions[link.dst];
+    const srcChiplet = chipletById[srcGroup];
+    const dstChiplet = chipletById[dstGroup];
+    if (!srcPoint || !dstPoint || !srcChiplet || !dstChiplet) return;
+    addHint(srcGroup, dstGroup, nearestRawBoundsSide(srcChiplet.rawBounds, srcPoint));
+    addHint(dstGroup, srcGroup, nearestRawBoundsSide(dstChiplet.rawBounds, dstPoint));
+  });
+
+  const hints = {};
+  counts.forEach((value, key) => {
+    const [groupId, neighborId] = key.split("->");
+    if (!hints[groupId]) hints[groupId] = {};
+    hints[groupId][neighborId] = Object.entries(value).sort((left, right) => right[1] - left[1])[0][0];
+  });
+  return hints;
+}
+
+function nearestRawBoundsSide(bounds, point) {
+  const distances = {
+    top: Math.abs(point.y - bounds.minY),
+    right: Math.abs(bounds.maxX - point.x),
+    bottom: Math.abs(bounds.maxY - point.y),
+    left: Math.abs(point.x - bounds.minX),
+  };
+  return Object.entries(distances).sort((left, right) => left[1] - right[1])[0][0];
+}
+
+function hasExplicitStacks(chiplets) {
+  if (Array.isArray(topology.stacks) && topology.stacks.length) return true;
+  return chiplets.some((chiplet) => chiplet.stack_id);
+}
+
+function placeSystemStackGroups(chiplets) {
+  const stackMap = new Map();
+  chiplets.forEach((chiplet) => {
+    const stackId = chiplet.stack_id || `${chiplet.id}_stack`;
+    if (!stackMap.has(stackId)) stackMap.set(stackId, []);
+    stackMap.get(stackId).push(chiplet);
+  });
+
+  const interposerStacks = [];
+  const chipletStacks = [];
+  [...stackMap.entries()].forEach(([stackId, members]) => {
+    const ordered = members.slice().sort((left, right) => {
+      const leftLevel = Number.isFinite(left.stack_level) ? left.stack_level : 0;
+      const rightLevel = Number.isFinite(right.stack_level) ? right.stack_level : 0;
+      return leftLevel - rightLevel;
+    });
+    const record = { id: stackId, members: ordered };
+    if (ordered.every((chiplet) => (chiplet.role || "chiplet") === "interposer")) {
+      interposerStacks.push(record);
+    } else {
+      chipletStacks.push(record);
+    }
+  });
+
+  const placements = [];
+  chipletStacks.forEach((stack, columnIndex) => {
+    stack.members.forEach((chiplet, rowIndex) => {
+      placements.push({
+        id: chiplet.id,
+        x: columnIndex * 1.7,
+        y: -rowIndex * 1.35,
+      });
+    });
+  });
+  interposerStacks.forEach((stack, columnIndex) => {
+    stack.members.forEach((chiplet, rowIndex) => {
+      placements.push({
+        id: chiplet.id,
+        x: columnIndex * 1.9 + (chipletStacks.length - 1) * 0.85,
+        y: 2.25 + rowIndex * 1.15,
+      });
+    });
+  });
+  return placements;
+}
+
+function placeSystemGraphGroups(chiplets, graph, sideHints) {
+  if (chiplets.length === 1) {
+    return [{ id: chiplets[0].id, x: 0, y: 0 }];
+  }
+  if (isSimplePathGraph(graph, chiplets)) {
+    return orderPathGraph(graph, chiplets).map((id, index) => ({
+      id,
+      x: index * 1.8,
+      y: 0,
+    }));
+  }
+
+  const hubId = chooseSystemHub(chiplets, graph);
+  if (!hubId) {
+    return chiplets.map((chiplet, index) => ({ id: chiplet.id, x: index * 1.6, y: 0 }));
+  }
+
+  const positions = { [hubId]: { x: 0, y: 0 } };
+  const occupied = new Set([systemGridKey(0, 0)]);
+  const neighbors = [...(graph[hubId] || [])];
+  const sideBuckets = { top: [], right: [], bottom: [], left: [] };
+  const fallbackOrder = ["top", "right", "bottom", "left"];
+
+  neighbors.forEach((neighborId) => {
+    const preferred = sideHints?.[hubId]?.[neighborId];
+    const side = sideBuckets[preferred] ? preferred : null;
+    if (side) {
+      sideBuckets[side].push(neighborId);
+      return;
+    }
+    const candidate = fallbackOrder
+      .slice()
+      .sort((left, right) => sideBuckets[left].length - sideBuckets[right].length)[0];
+    sideBuckets[candidate].push(neighborId);
+  });
+
+  Object.entries(sideBuckets).forEach(([side, bucket]) => {
+    bucket.forEach((neighborId, index) => {
+      const slot = index - (bucket.length - 1) / 2;
+      let x = 0;
+      let y = 0;
+      if (side === "top") {
+        x = slot * 1.3;
+        y = -1.75;
+      } else if (side === "bottom") {
+        x = slot * 1.3;
+        y = 1.75;
+      } else if (side === "left") {
+        x = -1.95;
+        y = slot * 1.25;
+      } else {
+        x = 1.95;
+        y = slot * 1.25;
+      }
+      const snapped = snapToFreeGrid(x, y, occupied);
+      positions[neighborId] = snapped;
+      occupied.add(systemGridKey(snapped.x, snapped.y));
+    });
+  });
+
+  const queue = Object.keys(positions).filter((id) => id !== hubId);
+  const visited = new Set(Object.keys(positions));
+  while (queue.length) {
+    const currentId = queue.shift();
+    const currentPos = positions[currentId];
+    [...(graph[currentId] || [])]
+      .filter((neighborId) => !visited.has(neighborId))
+      .forEach((neighborId) => {
+        const hint = sideHints?.[currentId]?.[neighborId];
+        const directions = preferredDirectionsFromHint(hint);
+        const candidate = directions
+          .map(([dx, dy]) => ({ x: currentPos.x + dx, y: currentPos.y + dy }))
+          .map((point) => snapToFreeGrid(point.x, point.y, occupied))[0];
+        positions[neighborId] = candidate;
+        occupied.add(systemGridKey(candidate.x, candidate.y));
+        visited.add(neighborId);
+        queue.push(neighborId);
+      });
+  }
+
+  return chiplets.map((chiplet, index) => ({
+    id: chiplet.id,
+    x: positions[chiplet.id]?.x ?? index * 1.6,
+    y: positions[chiplet.id]?.y ?? 0,
+  }));
+}
+
+function isSimplePathGraph(graph, chiplets) {
+  const degrees = chiplets.map((chiplet) => (graph[chiplet.id] || new Set()).size);
+  if (degrees.some((degree) => degree > 2)) return false;
+  const degreeOne = degrees.filter((degree) => degree === 1).length;
+  return chiplets.length === 1 || degreeOne === 2;
+}
+
+function orderPathGraph(graph, chiplets) {
+  const endpoint = chiplets.find((chiplet) => (graph[chiplet.id] || new Set()).size <= 1) || chiplets[0];
+  const ordered = [];
+  const visited = new Set();
+  let current = endpoint.id;
+  let previous = null;
+  while (current && !visited.has(current)) {
+    ordered.push(current);
+    visited.add(current);
+    const next = [...(graph[current] || [])].find((neighborId) => neighborId !== previous);
+    previous = current;
+    current = next || null;
+  }
+  return ordered;
+}
+
+function chooseSystemHub(chiplets, graph) {
+  return chiplets
+    .slice()
+    .sort((left, right) => {
+      const leftDegree = (graph[left.id] || new Set()).size;
+      const rightDegree = (graph[right.id] || new Set()).size;
+      const leftRole = (left.role || "chiplet") === "interposer" ? 1 : 0;
+      const rightRole = (right.role || "chiplet") === "interposer" ? 1 : 0;
+      if (rightRole !== leftRole) return rightRole - leftRole;
+      if (rightDegree !== leftDegree) return rightDegree - leftDegree;
+      return String(left.id).localeCompare(String(right.id), undefined, { numeric: true });
+    })[0]?.id;
+}
+
+function preferredDirectionsFromHint(hint) {
+  const primary = {
+    top: [[0, -1.5], [-1.5, 0], [1.5, 0], [0, 1.5]],
+    right: [[1.5, 0], [0, -1.5], [0, 1.5], [-1.5, 0]],
+    bottom: [[0, 1.5], [-1.5, 0], [1.5, 0], [0, -1.5]],
+    left: [[-1.5, 0], [0, -1.5], [0, 1.5], [1.5, 0]],
+  };
+  return primary[hint] || [[1.5, 0], [-1.5, 0], [0, -1.5], [0, 1.5]];
+}
+
+function snapToFreeGrid(x, y, occupied) {
+  const rounded = { x: Math.round(x * 2) / 2, y: Math.round(y * 2) / 2 };
+  if (!occupied.has(systemGridKey(rounded.x, rounded.y))) return rounded;
+  const offsets = [
+    [0.5, 0],
+    [-0.5, 0],
+    [0, 0.5],
+    [0, -0.5],
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+    [1, 0.5],
+    [-1, 0.5],
+    [1, -0.5],
+    [-1, -0.5],
+  ];
+  for (const [dx, dy] of offsets) {
+    const candidate = {
+      x: Math.round((rounded.x + dx) * 2) / 2,
+      y: Math.round((rounded.y + dy) * 2) / 2,
+    };
+    if (!occupied.has(systemGridKey(candidate.x, candidate.y))) {
+      return candidate;
+    }
+  }
+  return rounded;
+}
+
+function systemGridKey(x, y) {
+  return `${x}:${y}`;
+}
+
+function buildSystemStackFrames(groups) {
+  const membersByStack = new Map();
+  (topology.stacks || []).forEach((stack) => {
+    const members = groups.filter((group) => (stack.networks || []).includes(group.id));
+    if (members.length) {
+      membersByStack.set(stack.id, members);
+    }
+  });
+  groups.forEach((group) => {
+    if (!group.stack_id) return;
+    if (!membersByStack.has(group.stack_id)) {
+      membersByStack.set(group.stack_id, groups.filter((item) => item.stack_id === group.stack_id));
+    }
+  });
+
+  const frames = [];
+  membersByStack.forEach((members, stackId) => {
+    const minX = Math.min(...members.map((group) => group.x));
+    const minY = Math.min(...members.map((group) => group.y));
+    const maxX = Math.max(...members.map((group) => group.x + group.width));
+    const maxY = Math.max(...members.map((group) => group.y + group.height));
+    frames.push({
+      id: stackId,
+      title: stackId,
+      x: minX - 28,
+      y: minY - 34,
+      width: maxX - minX + 56,
+      height: maxY - minY + 68,
+      memberCount: members.length,
+    });
+  });
+  return frames.sort((a, b) => a.title.localeCompare(b.title));
+}
+
+function appendSystemOverviewDecorations(svg, layout) {
+  (layout.frames || []).forEach((frame) => {
+    const rect = document.createElementNS(svg.namespaceURI, "rect");
+    rect.setAttribute("x", frame.x);
+    rect.setAttribute("y", frame.y);
+    rect.setAttribute("width", frame.width);
+    rect.setAttribute("height", frame.height);
+    rect.setAttribute("rx", 26);
+    rect.setAttribute("class", "stack-view-frame stack");
+    svg.appendChild(rect);
+
+    const title = document.createElementNS(svg.namespaceURI, "text");
+    title.setAttribute("x", frame.x + 18);
+    title.setAttribute("y", frame.y + 24);
+    title.setAttribute("class", "stack-view-frame-title");
+    title.textContent = `${frame.title} (${frame.memberCount})`;
+    svg.appendChild(title);
+  });
+}
+
+function routeSystemInterLinks(layout, interLinks) {
+  const groupsById = Object.fromEntries(layout.groups.map((group) => [group.id, group]));
+  const routerToChiplet = topology.routerToChiplet || {};
+  const sideAssignments = new Map();
+  const routeMeta = [];
+  const pairUsage = new Map();
+
+  interLinks.forEach((link) => {
+    const srcGroup = groupsById[routerToChiplet[link.src]];
+    const dstGroup = groupsById[routerToChiplet[link.dst]];
+    const srcRouterPoint = layout.routerPositions[link.src];
+    const dstRouterPoint = layout.routerPositions[link.dst];
+    if (!srcGroup || !dstGroup || !srcRouterPoint || !dstRouterPoint) return;
+    const srcSide = nearestGroupEdge(srcGroup, srcRouterPoint);
+    const dstSide = nearestGroupEdge(dstGroup, dstRouterPoint);
+    pushSideAssignment(sideAssignments, srcGroup.id, srcSide, { link, point: srcRouterPoint, direction: "src" });
+    pushSideAssignment(sideAssignments, dstGroup.id, dstSide, { link, point: dstRouterPoint, direction: "dst" });
+    routeMeta.push({
+      link,
+      srcGroup,
+      dstGroup,
+      srcRouterPoint,
+      dstRouterPoint,
+      srcSide,
+      dstSide,
+      pairKey: [srcGroup.id, dstGroup.id].sort().join("<->"),
+      relationType: inferSystemRelation(srcGroup, dstGroup),
+    });
+  });
+
+  const slotLookup = assignSystemAnchorSlots(sideAssignments);
+  const obstacles = layout.groups.map((group) => ({
+    x1: group.x,
+    y1: group.y,
+    x2: group.x + group.width,
+    y2: group.y + group.height,
+    groupId: group.id,
+  }));
+  const occupancy = new Map();
+  const acceptedRoutes = [];
+
+  return routeMeta.map((meta) => {
+    const pairIndex = pairUsage.get(meta.pairKey) || 0;
+    pairUsage.set(meta.pairKey, pairIndex + 1);
+    const srcAnchor = systemAnchorPoint(
+      meta.srcGroup,
+      meta.srcRouterPoint,
+      meta.srcSide,
+      slotLookup.get(systemAnchorSlotKey(meta.srcGroup.id, meta.srcSide, meta.link.src, meta.link.dst, "src"))
+    );
+    const dstAnchor = systemAnchorPoint(
+      meta.dstGroup,
+      meta.dstRouterPoint,
+      meta.dstSide,
+      slotLookup.get(systemAnchorSlotKey(meta.dstGroup.id, meta.dstSide, meta.link.src, meta.link.dst, "dst"))
+    );
+    const points = routeSystemOrthogonal(
+      meta.srcGroup,
+      meta.dstGroup,
+      srcAnchor,
+      dstAnchor,
+      meta.srcSide,
+      meta.dstSide,
+      obstacles,
+      meta.relationType,
+      pairIndex,
+      acceptedRoutes
+    );
+    registerRouteOccupancy(points, occupancy, 24);
+    acceptedRoutes.push(points);
+    return {
+      ...meta,
+      points: compactPolyline(points),
+    };
+  });
+}
+
+function inferSystemRelation(srcGroup, dstGroup) {
+  if (srcGroup.stack_id && srcGroup.stack_id === dstGroup.stack_id) {
+    return "stack";
+  }
+  if ((srcGroup.role || "chiplet") === "interposer" || (dstGroup.role || "chiplet") === "interposer") {
+    return "interposer";
+  }
+  return "chiplet";
+}
+
+function pushSideAssignment(map, groupId, side, entry) {
+  const key = `${groupId}:${side}`;
+  if (!map.has(key)) {
+    map.set(key, []);
+  }
+  map.get(key).push(entry);
+}
+
+function systemAnchorSlotKey(groupId, side, src, dst, direction) {
+  return `${groupId}:${side}:${src}:${dst}:${direction}`;
+}
+
+function assignSystemAnchorSlots(sideAssignments) {
+  const lookup = new Map();
+  sideAssignments.forEach((entries, key) => {
+    const [, side] = key.split(":");
+    entries.sort((left, right) => {
+      const axis = side === "left" || side === "right" ? "y" : "x";
+      return left.point[axis] - right.point[axis];
+    });
+    entries.forEach((entry, index) => {
+      lookup.set(
+        systemAnchorSlotKey(
+          key.split(":")[0],
+          side,
+          entry.link.src,
+          entry.link.dst,
+          entry.direction
+        ),
+        { index, total: entries.length }
+      );
+    });
+  });
+  return lookup;
+}
+
+function nearestGroupEdge(group, point) {
+  const distances = [
+    { side: "left", value: Math.abs(point.x - group.x) },
+    { side: "right", value: Math.abs(point.x - (group.x + group.width)) },
+    { side: "top", value: Math.abs(point.y - group.y) },
+    { side: "bottom", value: Math.abs(point.y - (group.y + group.height)) },
+  ];
+  distances.sort((a, b) => a.value - b.value);
+  return distances[0].side;
+}
+
+function systemAnchorPoint(group, routerPoint, side, slotInfo) {
+  const total = Math.max(1, slotInfo?.total || 1);
+  const index = slotInfo?.index || 0;
+  const fraction = (index + 1) / (total + 1);
+  if (side === "left" || side === "right") {
+    const start = group.y + 16;
+    const end = group.y + group.height - 16;
+    return {
+      x: side === "left" ? group.x : group.x + group.width,
+      y: clamp(start, end, group.y + (routerPoint.y - group.y) * 0.7 + (end - start) * 0.3 * fraction),
+    };
+  }
+  const start = group.x + 16;
+  const end = group.x + group.width - 16;
+  return {
+    x: clamp(start, end, group.x + (routerPoint.x - group.x) * 0.7 + (end - start) * 0.3 * fraction),
+    y: side === "top" ? group.y : group.y + group.height,
+  };
+}
+
+function clamp(min, max, value) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function offsetPointFromSide(point, side, distance) {
+  if (side === "left") return { x: point.x - distance, y: point.y };
+  if (side === "right") return { x: point.x + distance, y: point.y };
+  if (side === "top") return { x: point.x, y: point.y - distance };
+  return { x: point.x, y: point.y + distance };
+}
+
+function routeSystemOrthogonal(srcGroup, dstGroup, srcAnchor, dstAnchor, srcSide, dstSide, obstacles, relationType, pairIndex, acceptedRoutes) {
+  const laneOffset = 18 + pairIndex * 8;
+  const start = offsetPointFromSide(srcAnchor, srcSide, laneOffset);
+  const end = offsetPointFromSide(dstAnchor, dstSide, laneOffset);
+  const activeObstacles = obstacles.filter(
+    (obstacle) => obstacle.groupId !== srcGroup.id && obstacle.groupId !== dstGroup.id
+  );
+  const laneJitter = (pairIndex - 1.5) * 14;
+  const outerMargin = 54 + pairIndex * 10;
+  const minX = Math.min(...obstacles.map((obstacle) => obstacle.x1)) - outerMargin;
+  const maxX = Math.max(...obstacles.map((obstacle) => obstacle.x2)) + outerMargin;
+  const minY = Math.min(...obstacles.map((obstacle) => obstacle.y1)) - outerMargin;
+  const maxY = Math.max(...obstacles.map((obstacle) => obstacle.y2)) + outerMargin;
+  const betweenX = (srcGroup.x + srcGroup.width + dstGroup.x) / 2 + laneJitter;
+  const betweenY = (srcGroup.y + srcGroup.height + dstGroup.y) / 2 + laneJitter;
+
+  const candidates = [];
+  candidates.push([srcAnchor, start, end, dstAnchor]);
+  candidates.push([srcAnchor, start, { x: end.x, y: start.y }, end, dstAnchor]);
+  candidates.push([srcAnchor, start, { x: start.x, y: end.y }, end, dstAnchor]);
+
+  if ((srcSide === "left" || srcSide === "right") && (dstSide === "left" || dstSide === "right")) {
+    candidates.push([srcAnchor, start, { x: betweenX, y: start.y }, { x: betweenX, y: end.y }, end, dstAnchor]);
+    candidates.push([srcAnchor, start, { x: minX, y: start.y }, { x: minX, y: end.y }, end, dstAnchor]);
+    candidates.push([srcAnchor, start, { x: maxX, y: start.y }, { x: maxX, y: end.y }, end, dstAnchor]);
+  } else if ((srcSide === "top" || srcSide === "bottom") && (dstSide === "top" || dstSide === "bottom")) {
+    candidates.push([srcAnchor, start, { x: start.x, y: betweenY }, { x: end.x, y: betweenY }, end, dstAnchor]);
+    candidates.push([srcAnchor, start, { x: start.x, y: minY }, { x: end.x, y: minY }, end, dstAnchor]);
+    candidates.push([srcAnchor, start, { x: start.x, y: maxY }, { x: end.x, y: maxY }, end, dstAnchor]);
+  } else {
+    candidates.push([srcAnchor, start, { x: start.x, y: betweenY }, { x: end.x, y: betweenY }, end, dstAnchor]);
+    candidates.push([srcAnchor, start, { x: betweenX, y: start.y }, { x: betweenX, y: end.y }, end, dstAnchor]);
+    candidates.push([srcAnchor, start, { x: start.x, y: minY }, { x: end.x, y: minY }, end, dstAnchor]);
+    candidates.push([srcAnchor, start, { x: minX, y: start.y }, { x: minX, y: end.y }, end, dstAnchor]);
+    if (relationType === "stack") {
+      candidates.push([srcAnchor, start, { x: start.x, y: maxY }, { x: end.x, y: maxY }, end, dstAnchor]);
+    }
+  }
+
+  let bestRoute = null;
+  let bestScore = Number.POSITIVE_INFINITY;
+  let bestVerifiedRoute = null;
+  let bestVerifiedScore = Number.POSITIVE_INFINITY;
+  candidates.forEach((candidate) => {
+    const route = compactPolyline(candidate);
+    const score = scoreSystemRoute(route, activeObstacles, acceptedRoutes || []);
+    const verified = verifySystemRoute(route, activeObstacles, acceptedRoutes || []);
+    if (verified && score < bestVerifiedScore) {
+      bestVerifiedScore = score;
+      bestVerifiedRoute = route;
+    }
+    if (score < bestScore) {
+      bestScore = score;
+      bestRoute = route;
+    }
+  });
+  return bestVerifiedRoute || bestRoute || [srcAnchor, start, end, dstAnchor];
+}
+
+function scoreSystemRoute(points, obstacles, acceptedRoutes) {
+  let intersections = 0;
+  let length = 0;
+  let overlaps = 0;
+  for (let index = 1; index < points.length; index += 1) {
+    const a = points[index - 1];
+    const b = points[index];
+    length += Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+    intersections += obstacles.filter((obstacle) => segmentIntersectsObstacle(a, b, obstacle)).length;
+    overlaps += acceptedRoutes.reduce(
+      (total, route) => total + countSegmentRouteOverlaps(a, b, route),
+      0
+    );
+  }
+  return intersections * 100000 + overlaps * 25000 + length + Math.max(0, points.length - 2) * 40;
+}
+
+function segmentIntersectsObstacle(a, b, obstacle) {
+  const pad = 10;
+  const x1 = obstacle.x1 - pad;
+  const y1 = obstacle.y1 - pad;
+  const x2 = obstacle.x2 + pad;
+  const y2 = obstacle.y2 + pad;
+  if (a.x === b.x) {
+    const x = a.x;
+    const minY = Math.min(a.y, b.y);
+    const maxY = Math.max(a.y, b.y);
+    return x > x1 && x < x2 && maxY > y1 && minY < y2;
+  }
+  if (a.y === b.y) {
+    const y = a.y;
+    const minX = Math.min(a.x, b.x);
+    const maxX = Math.max(a.x, b.x);
+    return y > y1 && y < y2 && maxX > x1 && minX < x2;
+  }
+  return false;
+}
+
+function countSegmentRouteOverlaps(a, b, route) {
+  let overlaps = 0;
+  for (let index = 1; index < route.length; index += 1) {
+    if (segmentsOverlapBeyondEndpoint(a, b, route[index - 1], route[index])) {
+      overlaps += 1;
+    }
+  }
+  return overlaps;
+}
+
+function segmentsOverlapBeyondEndpoint(a1, a2, b1, b2) {
+  const verticalA = a1.x === a2.x;
+  const verticalB = b1.x === b2.x;
+  const horizontalA = a1.y === a2.y;
+  const horizontalB = b1.y === b2.y;
+  const tolerance = 0.1;
+
+  if (verticalA && verticalB && Math.abs(a1.x - b1.x) < tolerance) {
+    const aMin = Math.min(a1.y, a2.y);
+    const aMax = Math.max(a1.y, a2.y);
+    const bMin = Math.min(b1.y, b2.y);
+    const bMax = Math.max(b1.y, b2.y);
+    return Math.min(aMax, bMax) - Math.max(aMin, bMin) > 6;
+  }
+
+  if (horizontalA && horizontalB && Math.abs(a1.y - b1.y) < tolerance) {
+    const aMin = Math.min(a1.x, a2.x);
+    const aMax = Math.max(a1.x, a2.x);
+    const bMin = Math.min(b1.x, b2.x);
+    const bMax = Math.max(b1.x, b2.x);
+    return Math.min(aMax, bMax) - Math.max(aMin, bMin) > 6;
+  }
+
+  return false;
+}
+
+function verifySystemRoute(points, obstacles, acceptedRoutes) {
+  for (let index = 1; index < points.length; index += 1) {
+    const a = points[index - 1];
+    const b = points[index];
+    if (obstacles.some((obstacle) => segmentIntersectsObstacle(a, b, obstacle))) {
+      return false;
+    }
+    if (acceptedRoutes.some((route) => countSegmentRouteOverlaps(a, b, route) > 0)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function routeAroundObstacles(start, end, obstacles, width, height, occupancy) {
+  const cell = 24;
+  const cols = Math.max(4, Math.ceil(width / cell));
+  const rows = Math.max(4, Math.ceil(height / cell));
+  const blocked = new Set();
+  obstacles.forEach((obstacle) => {
+    const minCol = Math.max(0, Math.floor((obstacle.x1 + 8) / cell));
+    const maxCol = Math.min(cols - 1, Math.ceil((obstacle.x2 - 8) / cell));
+    const minRow = Math.max(0, Math.floor((obstacle.y1 + 8) / cell));
+    const maxRow = Math.min(rows - 1, Math.ceil((obstacle.y2 - 8) / cell));
+    for (let col = minCol; col <= maxCol; col += 1) {
+      for (let row = minRow; row <= maxRow; row += 1) {
+        blocked.add(`${col},${row}`);
+      }
+    }
+  });
+
+  const startCell = pointToGridCell(start, cell, cols, rows);
+  const endCell = pointToGridCell(end, cell, cols, rows);
+  blocked.delete(`${startCell.x},${startCell.y}`);
+  blocked.delete(`${endCell.x},${endCell.y}`);
+
+  const frontier = [{ ...startCell, cost: 0, priority: manhattan(startCell, endCell), dir: "" }];
+  const cameFrom = new Map();
+  const bestCost = new Map([[`${startCell.x},${startCell.y}`, 0]]);
+
+  while (frontier.length) {
+    frontier.sort((a, b) => a.priority - b.priority);
+    const current = frontier.shift();
+    if (current.x === endCell.x && current.y === endCell.y) {
+      return gridPathToPoints(reconstructGridPath(cameFrom, current), cell);
+    }
+    for (const next of neighborCells(current, cols, rows)) {
+      const key = `${next.x},${next.y}`;
+      if (blocked.has(key)) continue;
+      const direction = next.x === current.x ? (next.y > current.y ? "down" : "up") : (next.x > current.x ? "right" : "left");
+      const bendPenalty = current.dir && current.dir !== direction ? 0.35 : 0;
+      const occupancyPenalty = occupancy.get(key) || 0;
+      const candidate = current.cost + 1 + bendPenalty + occupancyPenalty * 0.2;
+      if (candidate >= (bestCost.get(key) ?? Number.POSITIVE_INFINITY)) continue;
+      bestCost.set(key, candidate);
+      cameFrom.set(key, { x: current.x, y: current.y });
+      frontier.push({
+        ...next,
+        dir: direction,
+        cost: candidate,
+        priority: candidate + manhattan(next, endCell),
+      });
+    }
+  }
+
+  return [
+    { x: start.x, y: end.y },
+  ];
+}
+
+function pointToGridCell(point, cell, cols, rows) {
+  return {
+    x: clamp(0, cols - 1, Math.round(point.x / cell)),
+    y: clamp(0, rows - 1, Math.round(point.y / cell)),
+  };
+}
+
+function manhattan(a, b) {
+  return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+}
+
+function neighborCells(cell, cols, rows) {
+  const deltas = [
+    { x: 1, y: 0 },
+    { x: -1, y: 0 },
+    { x: 0, y: 1 },
+    { x: 0, y: -1 },
+  ];
+  return deltas
+    .map((delta) => ({ x: cell.x + delta.x, y: cell.y + delta.y }))
+    .filter((item) => item.x >= 0 && item.x < cols && item.y >= 0 && item.y < rows);
+}
+
+function reconstructGridPath(cameFrom, current) {
+  const path = [{ x: current.x, y: current.y }];
+  let cursor = `${current.x},${current.y}`;
+  while (cameFrom.has(cursor)) {
+    const parent = cameFrom.get(cursor);
+    path.push(parent);
+    cursor = `${parent.x},${parent.y}`;
+  }
+  path.reverse();
+  return path;
+}
+
+function gridPathToPoints(path, cell) {
+  if (path.length <= 2) return [];
+  return path.slice(1, -1).map((item) => ({
+    x: item.x * cell,
+    y: item.y * cell,
+  }));
+}
+
+function registerRouteOccupancy(points, occupancy, cell) {
+  points.forEach((point) => {
+    const key = `${Math.round(point.x / cell)},${Math.round(point.y / cell)}`;
+    occupancy.set(key, (occupancy.get(key) || 0) + 1);
+  });
+}
+
+function compactPolyline(points) {
+  const result = [];
+  points.forEach((point) => {
+    const rounded = { x: Math.round(point.x * 10) / 10, y: Math.round(point.y * 10) / 10 };
+    const prev = result[result.length - 1];
+    if (prev && Math.abs(prev.x - rounded.x) < 0.1 && Math.abs(prev.y - rounded.y) < 0.1) {
+      return;
+    }
+    result.push(rounded);
+    while (result.length >= 3) {
+      const a = result[result.length - 3];
+      const b = result[result.length - 2];
+      const c = result[result.length - 1];
+      if ((a.x === b.x && b.x === c.x) || (a.y === b.y && b.y === c.y)) {
+        result.splice(result.length - 2, 1);
+      } else {
+        break;
+      }
+    }
+  });
+  return result;
 }
 
 // The system overview has two explicit modes:
