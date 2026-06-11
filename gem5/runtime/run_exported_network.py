@@ -7,9 +7,36 @@ import runpy
 import sys
 from pathlib import Path
 
-# When this file is executed directly by gem5, Python needs the gem5 repo root
-# on sys.path so `import network_api_baseline...` resolves correctly.
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+def _is_project_root(path: Path) -> bool:
+    required = (
+        "__init__.py",
+        "config.py",
+        "helper.py",
+        "core",
+        "web",
+        "gem5",
+        "topologies",
+    )
+    return all((path / entry).exists() for entry in required)
+
+
+def _bootstrap_project_import() -> None:
+    current = Path(__file__).resolve().parent
+    for candidate in (current, *current.parents):
+        if not _is_project_root(candidate):
+            continue
+        import_root = str(candidate.parent)
+        if import_root not in sys.path:
+            sys.path.insert(0, import_root)
+        return
+    raise RuntimeError(
+        "Could not locate the network_api_baseline project root from "
+        f"{Path(__file__).resolve()}."
+    )
+
+
+_bootstrap_project_import()
 
 from network_api_baseline.gem5.runtime.common import (
     HELLO_BINARY,

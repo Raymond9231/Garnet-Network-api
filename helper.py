@@ -26,12 +26,15 @@ CONFIG_HELP = """\
 config.json keys:
   gem5_root
     Runtime gem5 checkout used for configs, binaries, and workloads.
+    Optional when gem5 can be auto-detected from a common nearby layout.
   gem5_patch_root
     Clean gem5 checkout used by --patch and --unpatch.
+    Optional when a nearby gem5-pure-style checkout can be auto-detected.
   output_root
     Root directory for saved projects, generated configs, traces, and validation runs.
   gem5_bin
     gem5 executable used by validation and runtime helpers.
+    Optional when a common build output can be auto-detected.
   gem5_build
     Recommended build command printed after patching.
   threads_binary

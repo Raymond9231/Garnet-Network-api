@@ -92,9 +92,14 @@ cd /path/to/gem5-pure
 git checkout v22.1.0.0
 ```
 
-Then update:
+Then update, if auto-detection is not sufficient for your layout:
 
 - [config.json](config.json)
+
+Project location is auto-detected from the checkout itself. The toolkit no
+longer assumes it is installed as an add-on inside a gem5 source tree.
+For common layouts, `gem5_root`, `gem5_patch_root`, and `gem5_bin` can also be
+auto-detected.
 
 The most important keys are:
 

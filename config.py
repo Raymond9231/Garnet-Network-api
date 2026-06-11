@@ -10,8 +10,99 @@ from pathlib import Path
 # high-level runtime defaults. Keep it intentionally small: only values that
 # multiple modules need should live here.
 
-PACKAGE_ROOT = Path(__file__).resolve().parent
-DEFAULT_CONFIG_PATH = PACKAGE_ROOT / "config.json"
+
+def _is_project_root(path: Path) -> bool:
+    required = (
+        "__init__.py",
+        "config.py",
+        "helper.py",
+        "core",
+        "web",
+        "gem5",
+        "topologies",
+    )
+    return all((path / entry).exists() for entry in required)
+
+
+def _discover_project_root() -> Path:
+    current = Path(__file__).resolve().parent
+    for candidate in (current, *current.parents):
+        if _is_project_root(candidate):
+            return candidate
+    return current
+
+
+def _is_gem5_root(path: Path) -> bool:
+    return (
+        (path / "configs" / "example" / "se.py").exists()
+        and (path / "tests" / "test-progs").exists()
+    )
+
+
+def _discover_gem5_root(project_root: Path) -> Path:
+    candidates = []
+
+    cwd = Path.cwd().resolve()
+    candidates.extend([cwd, *cwd.parents])
+
+    project_parent = project_root.parent
+    candidates.extend(
+        [
+            project_parent,
+            project_parent / "gem5",
+            project_root / "gem5",
+        ]
+    )
+
+    seen = set()
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        key = str(resolved)
+        if key in seen:
+            continue
+        seen.add(key)
+        if _is_gem5_root(resolved):
+            return resolved
+    return project_parent
+
+
+def _discover_gem5_patch_root(project_root: Path, gem5_root: Path) -> Path:
+    candidates = [
+        project_root.parent / "gem5-pure",
+        gem5_root.parent / "gem5-pure",
+        gem5_root.parent / "gem5_clean",
+        gem5_root.parent / "gem5-clean",
+    ]
+    seen = set()
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        key = str(resolved)
+        if key in seen:
+            continue
+        seen.add(key)
+        if _is_gem5_root(resolved):
+            return resolved
+    return candidates[0].resolve()
+
+
+def _discover_gem5_bin(gem5_root: Path) -> Path:
+    candidates = [
+        gem5_root / "build" / "X86" / "gem5.opt",
+        gem5_root / "build" / "X86" / "gem5.debug",
+        gem5_root / "build" / "NULL" / "gem5.debug",
+        gem5_root / "build" / "NULL" / "gem5.opt",
+        gem5_root / "build" / "RISCV" / "gem5.opt",
+        gem5_root / "build" / "ARM" / "gem5.opt",
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate.resolve()
+    return candidates[0]
+
+
+PROJECT_ROOT = _discover_project_root()
+PACKAGE_ROOT = PROJECT_ROOT
+DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config.json"
 
 
 def _resolve_config_path() -> Path:
@@ -47,7 +138,7 @@ def _path_setting(name: str, default: Path) -> Path:
     return path.resolve()
 
 
-GEM5_ROOT = _path_setting("gem5_root", PACKAGE_ROOT.parent)
+GEM5_ROOT = _path_setting("gem5_root", _discover_gem5_root(PROJECT_ROOT))
 
 # Project exports and runtime outputs live under the package by default so the
 # API + visualization layer can be moved outside any specific gem5 checkout.
@@ -64,7 +155,7 @@ GEM5_CONFIGS_DIR = GEM5_ROOT / "configs"
 
 DEFAULT_GEM5_BIN = _path_setting(
     "gem5_bin",
-    _path_setting("default_gem5_bin", GEM5_ROOT / "build" / "X86" / "gem5.opt"),
+    _path_setting("default_gem5_bin", _discover_gem5_bin(GEM5_ROOT)),
 )
 DEFAULT_GEM5_BUILD = _SETTINGS.get(
     "gem5_build",
@@ -75,7 +166,7 @@ DEFAULT_GEM5_BUILD = _SETTINGS.get(
 )
 DEFAULT_GEM5_PATCH_ROOT = _path_setting(
     "gem5_patch_root",
-    _path_setting("gem5_root", PACKAGE_ROOT.parent / "gem5-pure"),
+    _path_setting("default_gem5_patch_root", _discover_gem5_patch_root(PROJECT_ROOT, GEM5_ROOT)),
 )
 THREADS_BINARY = _path_setting(
     "threads_binary",
@@ -135,6 +226,7 @@ VISUALIZATION_SETTINGS = VisualizationSettings()
 
 def user_config_summary() -> dict:
     return {
+        "project_root": str(PROJECT_ROOT),
         "config_path": str(CONFIG_PATH),
         "gem5_root": str(GEM5_ROOT),
         "gem5_patch_root": str(DEFAULT_GEM5_PATCH_ROOT),
