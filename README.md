@@ -37,8 +37,6 @@ What has not been fully met:
 - ~~direct link-weight editing is not exposed in the web UI even though the code API supports it~~
 - builder validation is still light compared with a full topology regression suite
 - no formal automated test suite for builder correctness
-- no guarantee that every arbitrary external/generated topology can be reconstructed into a semantically complete project
-- no single end-to-end validation command that proves all builder workflows
 
 ### Visualization Tool
 
@@ -62,7 +60,6 @@ What has not been fully met:
 - ~~the visualization UI is a viewer, not a run-control surface for launching or sweeping experiments~~
 - the web tool can launch configured Garnet_standalone tests, but it is still not a general experiment manager for broad sweeps
 - topology structure is not yet rendered robustly enough in all cases
-- there are no automated frontend or visual regression tests
 - ~~the trace UI still depends on published run wrappers under the API `output/` root~~
 
 ### Practical Summary
