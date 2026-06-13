@@ -6,6 +6,7 @@ import subprocess
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Dict
 from urllib.parse import parse_qs, urlparse
 
 from network_api_baseline.config import (
@@ -26,6 +27,7 @@ from network_api_baseline.core.flit_trace import (
     summarize_flit_trace,
     visual_trace_bundle_path,
 )
+from manage_topology_trace_logs import delete_trace
 
 from .store import ProjectStore
 
@@ -62,6 +64,8 @@ def _topology_kwargs_from_payload(payload, default_latency: int, default_bandwid
     if topology_name == "mesh":
         kwargs["length"] = int(payload["length"])
         kwargs["width"] = int(payload["width"])
+    elif topology_name == "dot":
+        pass
     else:
         kwargs["nodes"] = int(payload["nodes"])
     return kwargs
@@ -77,6 +81,8 @@ def _topology_kwargs_from_query(params, default_latency: int, default_bandwidth:
     if topology_name == "mesh":
         kwargs["length"] = int(params["length"][0])
         kwargs["width"] = int(params["width"][0])
+    elif topology_name == "dot":
+        pass
     else:
         kwargs["nodes"] = int(params["nodes"][0])
     return kwargs
@@ -126,10 +132,14 @@ class AppHandler(BaseHTTPRequestHandler):
                 )
             if parsed.path == "/api/trace-runs":
                 params = parse_qs(parsed.query)
+                project_name = params.get("project", [""])[0]
                 return _json_response(
                     self,
                     HTTPStatus.OK,
-                    {"runs": _list_trace_runs(params.get("project", [""])[0])},
+                    {
+                        "runs": _list_trace_runs(project_name),
+                        "entries": _describe_trace_runs(project_name),
+                    },
                 )
             if parsed.path == "/api/topologies":
                 return _json_response(
@@ -137,6 +147,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     HTTPStatus.OK,
                     {
                         "topologies": [
+                            {"name": "dot", "params": ["latency", "bandwidth"]},
                             {"name": "ring", "params": ["nodes", "latency", "bandwidth"]},
                             {"name": "line", "params": ["nodes", "latency", "bandwidth"]},
                             {"name": "mesh", "params": ["length", "width", "latency", "bandwidth"]},
@@ -195,6 +206,68 @@ class AppHandler(BaseHTTPRequestHandler):
                 project = STORE.load_project(payload["name"])
                 return _json_response(
                     self, HTTPStatus.OK, {"project": project.to_dict(), "state": STORE.state()}
+                )
+            if self.path == "/api/project/testing":
+                project = STORE.require_project()
+                testing = project.configure_testing(
+                    mode=payload.get("mode", "uniform_random"),
+                    injection_rate=float(payload.get("injection_rate", 0.1)),
+                    max_packets_per_src=int(payload.get("max_packets_per_src", -1)),
+                    max_ticks=int(payload.get("max_ticks", 1000)),
+                    src=payload.get("src", ""),
+                    dest=payload.get("dest", ""),
+                    num_flits=int(payload.get("num_flits", 1)),
+                    send_interval=int(payload.get("send_interval", 1)),
+                )
+                autosave = STORE.autosave()
+                return _json_response(
+                    self,
+                    HTTPStatus.OK,
+                    {"testing": testing, "autosave": autosave, "state": STORE.state()},
+                )
+            if self.path == "/api/project/testing/run":
+                project = STORE.require_project()
+                if payload:
+                    project.configure_testing(
+                        mode=payload.get("mode", "uniform_random"),
+                        injection_rate=float(payload.get("injection_rate", 0.1)),
+                        max_packets_per_src=int(payload.get("max_packets_per_src", -1)),
+                        max_ticks=int(payload.get("max_ticks", 1000)),
+                        src=payload.get("src", ""),
+                        dest=payload.get("dest", ""),
+                        num_flits=int(payload.get("num_flits", 1)),
+                        send_interval=int(payload.get("send_interval", 1)),
+                    )
+                    STORE.autosave()
+                run = STORE.run_testing()
+                return _json_response(
+                    self,
+                    HTTPStatus.OK,
+                    {
+                        "message": (
+                            "Testing run completed.\n"
+                            f"Run directory: {run['run_dir']}\n"
+                            f"Console log: {run['console_log']}\n"
+                            f"Raw trace: {run['raw_trace_path']}\n"
+                            f"Visual trace: {run['visual_trace_path']}"
+                        ),
+                        "run": run,
+                        "trace_entries": _describe_trace_runs(project.name),
+                        "state": STORE.state(),
+                    },
+                )
+            if self.path == "/api/trace-run/delete":
+                deleted = _delete_trace_reference(
+                    payload.get("run", ""),
+                    payload.get("project", ""),
+                )
+                return _json_response(
+                    self,
+                    HTTPStatus.OK,
+                    {
+                        "deleted": deleted,
+                        "entries": _describe_trace_runs(payload.get("project", "")),
+                    },
                 )
             if self.path == "/api/project/import-chiplet-spec":
                 project = STORE.require_project()
@@ -287,7 +360,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     bridge_bandwidth=int(
                         payload.get("bridge_bandwidth", project.default_bandwidth)
                     ),
-                    bridge_weight=1,
+                    bridge_weight=int(payload.get("bridge_weight", 1)),
                 )
                 STORE.autosave()
                 return _json_response(self, HTTPStatus.OK, {"mapping": mapping, "state": STORE.state()})
@@ -300,7 +373,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     payload["right_router"],
                     latency=int(payload.get("latency", project.default_link_latency)),
                     bandwidth=int(payload.get("bandwidth", project.default_bandwidth)),
-                    weight=1,
+                    weight=int(payload.get("weight", 1)),
                 )
                 STORE.autosave()
                 return _json_response(self, HTTPStatus.OK, STORE.state())
@@ -312,10 +385,28 @@ class AppHandler(BaseHTTPRequestHandler):
                     payload["right_router"],
                     latency=int(payload.get("latency", project.default_link_latency)),
                     bandwidth=int(payload.get("bandwidth", project.default_bandwidth)),
-                    weight=1,
+                    weight=int(payload.get("weight", 1)),
                 )
                 STORE.autosave()
                 return _json_response(self, HTTPStatus.OK, STORE.state())
+            if self.path == "/api/links/update":
+                project = STORE.require_project()
+                link = project.update_link(
+                    payload["link_id"],
+                    latency=int(payload["latency"]) if "latency" in payload else None,
+                    bandwidth=(
+                        int(payload["bandwidth"])
+                        if "bandwidth" in payload
+                        else None
+                    ),
+                    weight=int(payload["weight"]) if "weight" in payload else None,
+                )
+                STORE.autosave()
+                return _json_response(
+                    self,
+                    HTTPStatus.OK,
+                    {"link": link.to_dict(), "state": STORE.state()},
+                )
             if self.path == "/api/stacks/create":
                 project = STORE.require_project()
                 networks = payload.get("networks", [])
@@ -448,11 +539,11 @@ class AppHandler(BaseHTTPRequestHandler):
 
     def _trace_demo(self, query: str):
         params = parse_qs(query)
+        project_name = params.get("project", [""])[0]
         run_name = params.get("run", ["garnet_mesh_4x4_two_flits"])[0]
         mode = params.get("mode", ["focused"])[0]
-        trace_path = M5OUT_ROOT / run_name / TRACE_SETTINGS.flit_trace_filename
-        bundle_path = visual_trace_bundle_path(trace_path)
-        selected_path = bundle_path if bundle_path.exists() else trace_path
+        selected_path = _resolve_trace_reference(run_name, project_name)
+        trace_path = selected_path
         if not selected_path.exists():
             raise FileNotFoundError(f"Trace not found: {trace_path}")
         cache_key = (
@@ -569,8 +660,18 @@ def _trace_run_matches_project(run_dir: Path, project_name: str):
 
 def _list_trace_runs(project_name: str = ""):
     runs = []
+    seen = set()
     if not M5OUT_ROOT.exists():
         return runs
+    if project_name:
+        project_dir = M5OUT_ROOT / project_name
+        if project_dir.exists():
+            for candidate in _project_trace_files(project_dir):
+                rel_path = candidate.relative_to(project_dir).as_posix()
+                ref = f"project::{rel_path}"
+                if ref not in seen:
+                    seen.add(ref)
+                    runs.append(ref)
     for child in sorted(M5OUT_ROOT.iterdir()):
         if not child.is_dir():
             continue
@@ -578,8 +679,145 @@ def _list_trace_runs(project_name: str = ""):
         if not _trace_run_matches_project(child, project_name):
             continue
         if trace_path.exists() or visual_trace_bundle_path(trace_path).exists():
-            runs.append(child.name)
+            ref = f"run::{child.name}"
+            if ref not in seen:
+                seen.add(ref)
+                runs.append(ref)
     return runs
+
+
+def _describe_trace_runs(project_name: str = ""):
+    topology_routers = _project_router_ids(project_name)
+    entries = []
+    for ref in _list_trace_runs(project_name):
+        try:
+            path = _resolve_trace_reference(ref, project_name)
+            payload = load_trace_payload(path)
+            routers = set(payload.get("summary", {}).get("routers", []))
+            unknown = sorted(router for router in routers if topology_routers and router not in topology_routers)
+            status = "ok"
+            message = "Trace matches the selected topology."
+            if not topology_routers:
+                status = "warn"
+                message = "Project visualization topology is missing; compatibility is not verified."
+            elif unknown:
+                status = "warn"
+                message = "Trace format is readable, but router IDs do not fully match this topology."
+            entries.append(
+                {
+                    "ref": ref,
+                    "label": _trace_reference_label(ref),
+                    "status": status,
+                    "message": message,
+                    "path": str(path),
+                    "source_kind": "project" if ref.startswith("project::") else "published",
+                    "unknown_routers": unknown,
+                }
+            )
+        except Exception as exc:
+            entries.append(
+                {
+                    "ref": ref,
+                    "label": _trace_reference_label(ref),
+                    "status": "error",
+                    "message": str(exc),
+                    "path": "",
+                    "source_kind": "project" if ref.startswith("project::") else "published",
+                    "unknown_routers": [],
+                }
+            )
+    return entries
+
+
+def _project_router_ids(project_name: str) -> set:
+    if not project_name:
+        return set()
+    path = M5OUT_ROOT / project_name / "visualization_topology.json"
+    if not path.exists():
+        return set()
+    payload = json.loads(path.read_text())
+    return {str(router.get("id", "")) for router in payload.get("routers", []) if router.get("id")}
+
+
+def _trace_reference_label(ref: str) -> str:
+    if ref.startswith("project::"):
+        return ref.split("::", 1)[1]
+    if ref.startswith("run::"):
+        return ref.split("::", 1)[1]
+    return ref
+
+
+def _project_trace_files(project_dir: Path):
+    allowed_suffixes = {".log", ".txt", ".json"}
+    bundled_raw_names = {}
+    for raw_suffix in (".log", ".txt"):
+        for candidate in project_dir.rglob(f"*{raw_suffix}"):
+            if candidate.is_file():
+                bundled_raw_names[candidate.stem] = candidate
+    for candidate in sorted(project_dir.rglob("*")):
+        if not candidate.is_file():
+            continue
+        if candidate.name in {"visualization_topology.json", "project.json"}:
+            continue
+        if candidate.name.endswith(".visual.json"):
+            raw_candidate = bundled_raw_names.get(candidate.name[: -len(".visual.json")])
+            if raw_candidate and raw_candidate.exists():
+                continue
+            yield candidate
+            continue
+        if (
+            candidate.suffix.lower() in allowed_suffixes
+            and "trace" in candidate.name.lower()
+        ):
+            yield candidate
+
+
+def _resolve_trace_reference(run_name: str, project_name: str = "") -> Path:
+    if run_name.startswith("project::"):
+        if not project_name:
+            raise ValueError("A project must be selected for project-local traces.")
+        project_dir = M5OUT_ROOT / project_name
+        candidate = (project_dir / run_name.split("::", 1)[1]).resolve()
+        if project_dir.resolve() not in candidate.parents and candidate != project_dir.resolve():
+            raise ValueError("Trace path escapes the selected project directory.")
+        return candidate
+    if run_name.startswith("run::"):
+        run_name = run_name.split("::", 1)[1]
+    trace_path = M5OUT_ROOT / run_name / TRACE_SETTINGS.flit_trace_filename
+    bundle_path = visual_trace_bundle_path(trace_path)
+    return bundle_path if bundle_path.exists() else trace_path
+
+
+def _delete_trace_reference(run_name: str, project_name: str = "") -> Dict[str, str]:
+    if run_name.startswith("project::"):
+        if not project_name:
+            raise ValueError("A project must be selected for project-local trace deletion.")
+        project_dir = (M5OUT_ROOT / project_name).resolve()
+        target = _resolve_trace_reference(run_name, project_name).resolve()
+        if project_dir not in target.parents:
+            raise ValueError("Trace path escapes the selected project directory.")
+        deleted = []
+        candidates = [target]
+        if target.suffix in {".log", ".txt"}:
+            bundle_candidate = visual_trace_bundle_path(target)
+            if bundle_candidate.exists():
+                candidates.append(bundle_candidate)
+        elif target.name.endswith(".visual.json"):
+            stem = target.name[: -len(".visual.json")]
+            for raw_suffix in (".log", ".txt"):
+                raw_candidate = target.with_name(f"{stem}{raw_suffix}")
+                if raw_candidate.exists():
+                    candidates.append(raw_candidate)
+        for path in candidates:
+            if path.exists():
+                path.unlink()
+                deleted.append(path)
+        return {"run": run_name, "deleted": ", ".join(str(path) for path in deleted)}
+    if run_name.startswith("run::"):
+        published_name = run_name.split("::", 1)[1]
+        delete_trace(project_name, published_name=published_name, output_root=M5OUT_ROOT)
+        return {"run": run_name, "deleted": str(M5OUT_ROOT / published_name)}
+    raise ValueError(f"Unknown trace reference '{run_name}'.")
 
 
 def run(host: str = WEB_SETTINGS.default_host, port: int = WEB_SETTINGS.default_port):

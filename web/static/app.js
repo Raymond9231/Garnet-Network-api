@@ -7,6 +7,7 @@ let lastGem5Preview = null;
 let lastPreviewRequest = 0;
 let stackDraftNetworks = [];
 let selectedStackName = "";
+let selectedLinkId = "";
 
 function clearAttachDraft() {
   const form = document.getElementById("attach-form");
@@ -39,8 +40,41 @@ function updateTopologyDimensionFields(form) {
     node.classList.toggle("hidden-block", topology !== "mesh");
   });
   form.querySelectorAll(".nodes-field").forEach((node) => {
-    node.classList.toggle("hidden-block", topology === "mesh");
+    node.classList.toggle("hidden-block", topology === "mesh" || topology === "dot");
   });
+}
+
+function topologyHasValidDimensions(topology, { nodes, length, width }) {
+  if (!topology) {
+    return false;
+  }
+  if (topology === "dot") {
+    return true;
+  }
+  if (topology === "mesh") {
+    return Boolean(length && width);
+  }
+  return Boolean(nodes);
+}
+
+function topologyDimensionSummary(topology, { nodes, length, width }) {
+  if (topology === "dot") {
+    return "single router";
+  }
+  if (topology === "mesh") {
+    return `${length}x${width}`;
+  }
+  return `${nodes} node(s)`;
+}
+
+function topologyPreviewParams(topology, { nodes, length, width }) {
+  if (topology === "dot") {
+    return { topology };
+  }
+  if (topology === "mesh") {
+    return { topology, length, width };
+  }
+  return { topology, nodes };
 }
 
 function clearInterconnectDraft() {
@@ -97,6 +131,87 @@ function compactPayload(payload) {
   );
 }
 
+function findLinkById(linkId) {
+  const project = currentState.project;
+  if (!project || !linkId) {
+    return null;
+  }
+  for (const [chipletName, chiplet] of Object.entries(project.chiplets || {})) {
+    const internalLink = (chiplet.internal_links || []).find((link) => link.id === linkId);
+    if (internalLink) {
+      return {
+        scope: "internal",
+        chipletName,
+        link: internalLink,
+      };
+    }
+  }
+  const interLink = (project.inter_chiplet_links || []).find((link) => link.id === linkId);
+  if (interLink) {
+    return {
+      scope: "inter",
+      chipletName: "",
+      link: interLink,
+    };
+  }
+  return null;
+}
+
+function formatSelectedLinkSummary(selection) {
+  if (!selection) {
+    return "Click a link in the network preview or selected network view.";
+  }
+  const label =
+    selection.scope === "inter"
+      ? "Inter-network link"
+      : `Network '${selection.chipletName}' link`;
+  return (
+    `${label}: ${selection.link.src} -> ${selection.link.dst}\n` +
+    `Weight: ${selection.link.weight}\n` +
+    `Latency: ${selection.link.latency}\n` +
+    `Bandwidth: ${selection.link.bandwidth}`
+  );
+}
+
+function syncSelectedLinkUI() {
+  const summary = document.getElementById("link-selection-summary");
+  const form = document.getElementById("link-editor-form");
+  const saveButton = document.getElementById("link-editor-save-button");
+  const clearButton = document.getElementById("link-editor-clear-button");
+  const selection = findLinkById(selectedLinkId);
+
+  if (!selection) {
+    selectedLinkId = "";
+    summary.textContent = formatSelectedLinkSummary(null);
+    form.reset();
+    saveButton.disabled = true;
+    clearButton.disabled = true;
+    return;
+  }
+
+  summary.textContent = formatSelectedLinkSummary(selection);
+  form.elements.weight.value = selection.link.weight ?? "";
+  form.elements.latency.value = selection.link.latency ?? "";
+  form.elements.bandwidth.value = selection.link.bandwidth ?? "";
+  saveButton.disabled = false;
+  clearButton.disabled = false;
+}
+
+function setSelectedLink(linkId, { openEditor = false } = {}) {
+  selectedLinkId = linkId || "";
+  syncSelectedLinkUI();
+  if (openEditor && selectedLinkId) {
+    openSection("link-editor-panel");
+  }
+  if (currentState.project) {
+    refreshRenderedPreviews();
+  }
+}
+
+function clearSelectedLink() {
+  setSelectedLink("");
+}
+
 function updateProjectBackendFields() {
   const form = document.getElementById("project-form");
   if (!form) {
@@ -117,6 +232,146 @@ function updateProjectBackendFields() {
       integration.value = "ruby";
     }
   }
+}
+
+function isTestingEligible(project) {
+  return project && project.backend === "garnet" && project.integration_mode === "standalone";
+}
+
+function testingRouterOptions(project) {
+  const options = [];
+  Object.entries(project?.chiplets || {}).forEach(([chipletName, chiplet]) => {
+    if ((chiplet.role || "chiplet") === "interposer") {
+      return;
+    }
+    Object.keys(chiplet.routers || {})
+      .sort((left, right) => left.localeCompare(right, undefined, { numeric: true }))
+      .forEach((routerId) => {
+        options.push(`${chipletName}.${routerId}`);
+      });
+  });
+  return options;
+}
+
+function testingSummaryText(testing) {
+  if (!testing || !testing.mode) {
+    return "No testing config saved.";
+  }
+  if (testing.mode === "specified_src_dest") {
+    const specified = testing.specified_src_dest || {};
+    return [
+      "Mode: specified_src_dest",
+      `Src: ${specified.src || "(unset)"}`,
+      `Dest: ${specified.dest || "(unset)"}`,
+      `Flits: ${specified.num_flits ?? 1}`,
+      `Send Interval: ${specified.send_interval ?? 1}`,
+    ].join("\n");
+  }
+  const uniform = testing.uniform_random || {};
+  return [
+    "Mode: uniform_random",
+    `Injection Rate: ${uniform.injection_rate ?? 0.1}`,
+    `Max Packets Per Src: ${uniform.max_packets_per_src ?? -1}`,
+    `Max Ticks: ${uniform.max_ticks ?? 1000}`,
+    "Scope: all non-interposer routers are equal synthetic src/dst terminals.",
+  ].join("\n");
+}
+
+function testingPatchStatusText(tracePatch) {
+  if (!tracePatch) {
+    return "Trace patch status unavailable.";
+  }
+  if (tracePatch.applied) {
+    return `Trace Patch: ready\nActive gem5 root: ${tracePatch.gem5_root}\nBinary: ${tracePatch.gem5_bin}`;
+  }
+  const details = (tracePatch.missing_markers || []).slice(0, 4).join("\n");
+  return (
+    `Trace Patch: missing\nActive gem5 root: ${tracePatch.gem5_root}\n${tracePatch.message}` +
+    `${details ? `\nMissing markers:\n${details}` : ""}`
+  );
+}
+
+function populateTestingRouterSelect(select, routerOptions, selectedValue) {
+  if (!select) {
+    return;
+  }
+  select.innerHTML = "";
+  if (!routerOptions.length) {
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = "Nothing to choose yet";
+    select.appendChild(option);
+    return;
+  }
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent = "Choose one below";
+  select.appendChild(placeholder);
+  routerOptions.forEach((routerId) => {
+    const option = document.createElement("option");
+    option.value = routerId;
+    option.textContent = routerId;
+    option.selected = routerId === selectedValue;
+    select.appendChild(option);
+  });
+  if (selectedValue) {
+    select.value = selectedValue;
+  }
+}
+
+function syncTestingModeUI() {
+  const form = document.getElementById("testing-form");
+  if (!form) {
+    return;
+  }
+  const mode = form.elements.mode.value || "uniform_random";
+  document.getElementById("testing-uniform-fields")?.classList.toggle(
+    "hidden-block",
+    mode !== "uniform_random"
+  );
+  document.getElementById("testing-specified-fields")?.classList.toggle(
+    "hidden-block",
+    mode !== "specified_src_dest"
+  );
+}
+
+function syncTestingSection(project, tracePatch) {
+  const section = document.getElementById("testing-section");
+  const summary = document.getElementById("testing-summary");
+  const form = document.getElementById("testing-form");
+  const patchStatus = document.getElementById("testing-patch-status");
+  const runButton = document.getElementById("testing-run-button");
+  if (!section || !summary || !form || !patchStatus || !runButton) {
+    return;
+  }
+  if (!isTestingEligible(project)) {
+    section.classList.add("hidden-block");
+    form.reset();
+    summary.textContent = "No testing config saved.";
+    patchStatus.textContent = testingPatchStatusText(tracePatch);
+    runButton.disabled = true;
+    return;
+  }
+
+  section.classList.remove("hidden-block");
+  const testing = project.testing || {};
+  const routerOptions = testingRouterOptions(project);
+  const mode = testing.mode || "uniform_random";
+  const uniform = testing.uniform_random || {};
+  const specified = testing.specified_src_dest || {};
+
+  form.elements.mode.value = mode;
+  form.elements.injection_rate.value = uniform.injection_rate ?? 0.1;
+  form.elements.max_packets_per_src.value = uniform.max_packets_per_src ?? -1;
+  form.elements.max_ticks.value = uniform.max_ticks ?? 1000;
+  form.elements.num_flits.value = specified.num_flits ?? 1;
+  form.elements.send_interval.value = specified.send_interval ?? 1;
+  populateTestingRouterSelect(form.elements.src, routerOptions, specified.src || "");
+  populateTestingRouterSelect(form.elements.dest, routerOptions, specified.dest || "");
+  syncTestingModeUI();
+  summary.textContent = testingSummaryText(testing);
+  patchStatus.textContent = testingPatchStatusText(tracePatch);
+  runButton.disabled = !testing.mode || !(tracePatch && tracePatch.applied);
 }
 
 function message(text) {
@@ -165,7 +420,15 @@ function createSvg(width, height) {
   return svg;
 }
 
-function drawLink(svg, src, dst, className, bidirectional = true, markerId = "arrow-forward") {
+function drawLink(
+  svg,
+  src,
+  dst,
+  className,
+  bidirectional = true,
+  markerId = "arrow-forward",
+  link = null
+) {
   if (!src || !dst) {
     return;
   }
@@ -180,6 +443,17 @@ function drawLink(svg, src, dst, className, bidirectional = true, markerId = "ar
     if (bidirectional) {
       line.setAttribute("marker-start", `url(#${markerId})`);
     }
+  }
+  if (link?.id) {
+    line.dataset.linkId = link.id;
+    line.classList.add("link-hit-target");
+    if (selectedLinkId === link.id) {
+      line.classList.add("selected-link");
+    }
+    line.addEventListener("click", (event) => {
+      event.stopPropagation();
+      setSelectedLink(link.id, { openEditor: true });
+    });
   }
   svg.appendChild(line);
 }
@@ -215,7 +489,15 @@ function renderChipletSvg(chiplet, mount) {
   });
 
   (chiplet.internal_links || []).forEach((link) => {
-    drawLink(svg, positions[link.src], positions[link.dst], "edge-line", link.bidirectional !== false);
+    drawLink(
+      svg,
+      positions[link.src],
+      positions[link.dst],
+      "edge-line",
+      link.bidirectional !== false,
+      "arrow-forward",
+      link
+    );
   });
 
   const attachmentGroups = {};
@@ -465,7 +747,9 @@ function renderSystemSvg(project, mount, edgeClass = "inter-edge") {
         globalRouterPositions[`${chipletName}.${link.src}`],
         globalRouterPositions[`${chipletName}.${link.dst}`],
         "edge-line",
-        link.bidirectional !== false
+        link.bidirectional !== false,
+        "arrow-forward",
+        link
       );
     });
   });
@@ -474,7 +758,7 @@ function renderSystemSvg(project, mount, edgeClass = "inter-edge") {
     const src = globalRouterPositions[link.src];
     const dst = globalRouterPositions[link.dst];
     if (src && dst) {
-      drawLink(svg, src, dst, edgeClass, link.bidirectional !== false, "arrow-inter");
+      drawLink(svg, src, dst, edgeClass, link.bidirectional !== false, "arrow-inter", link);
     }
   });
 
@@ -1170,8 +1454,6 @@ function updateAttachRoleOptions() {
   const options = garnetStandalone
       ? [
           { value: "l1", label: "L1 Interface" },
-          { value: "l2", label: "L2 Interface" },
-          { value: "dir", label: "Directory Interface" },
         ]
     : [
         { value: "l1", label: "L1 Cache" },
@@ -1218,16 +1500,18 @@ function updateAttachRoleOptions() {
     }
   
   hint.textContent = garnetStandalone
-    ? "Standalone Garnet mode uses abstract interfaces. `L1`, `L2`, and `dir` are all treated as source/sink interfaces with different traffic-role profiles."
+    ? "Standalone Garnet mode only uses `L1` attachments. Each `L1` is exported as both a potential source and a destination-side sink. User-provided `L2` and `dir` endpoints are ignored."
     : backend === "garnet"
     ? "`L1`, `L2`, and `dir` are real Ruby-integrated Garnet endpoints for final tests. `L1` can target multiple routers at once."
     : "`L1` can target multiple routers at once. `L2` and `dir` should normally choose one router.";
 }
 
 function topologyRouters(topologyName, nodes, length, width) {
-  const count = topologyName === "mesh"
-    ? (Math.max(parseInt(length || "0", 10) || 0, 0) * Math.max(parseInt(width || "0", 10) || 0, 0))
-    : Math.max(parseInt(nodes || "0", 10) || 0, 0);
+  const count = topologyName === "dot"
+    ? 1
+    : topologyName === "mesh"
+      ? (Math.max(parseInt(length || "0", 10) || 0, 0) * Math.max(parseInt(width || "0", 10) || 0, 0))
+      : Math.max(parseInt(nodes || "0", 10) || 0, 0);
   if (!topologyName || count < 1) {
     return [];
   }
@@ -1408,15 +1692,15 @@ function updateAddonStepUI() {
   const previewForm = document.getElementById("preview-addon-form");
   const addonForm = document.getElementById("addon-form");
   const previewSelect = document.getElementById("chiplet-preview-select");
-    const hasChiplet = !!selectedAddonChiplet;
-    const hasStructure =
-      !!document.getElementById("addon-topology-select").value &&
-      (
-        document.getElementById("addon-topology-select").value === "mesh"
-          ? (!!document.getElementById("addon-length-input").value &&
-             !!document.getElementById("addon-width-input").value)
-          : !!document.getElementById("addon-nodes-input").value
-      );
+  const hasChiplet = !!selectedAddonChiplet;
+  const hasStructure = topologyHasValidDimensions(
+    document.getElementById("addon-topology-select").value,
+    {
+      nodes: document.getElementById("addon-nodes-input").value,
+      length: document.getElementById("addon-length-input").value,
+      width: document.getElementById("addon-width-input").value,
+    }
+  );
 
   chooser.classList.toggle("hidden-block", hasChiplet);
   active.classList.toggle("hidden-block", !hasChiplet);
@@ -1444,7 +1728,7 @@ function updateAddonStructureSummary() {
   const latency = document.getElementById("addon-latency-input").value;
   const bandwidth = document.getElementById("addon-bandwidth-input").value;
 
-  if (!topology || (topology === "mesh" ? !(length && width) : !nodes)) {
+  if (!topologyHasValidDimensions(topology, { nodes, length, width })) {
     summary.classList.add("hidden-block");
     text.textContent = "Nothing to choose yet.";
     return;
@@ -1452,7 +1736,7 @@ function updateAddonStructureSummary() {
 
   summary.classList.remove("hidden-block");
   text.textContent =
-    `${topology} with ${topology === "mesh" ? `${length}x${width}` : `${nodes} node(s)`}` +
+    `${topology} with ${topologyDimensionSummary(topology, { nodes, length, width })}` +
     `${latency ? `, latency ${latency}` : ""}` +
     `${bandwidth ? `, bandwidth ${bandwidth}` : ""}.`;
 }
@@ -1766,6 +2050,7 @@ function renderState(state) {
   const chipletGraphs = document.getElementById("chiplet-graphs");
 
   if (!project) {
+    selectedLinkId = "";
     summary.textContent = "No project loaded.";
     warningsBox.innerHTML = "";
     chipletGraphs.innerHTML = "";
@@ -1775,16 +2060,23 @@ function renderState(state) {
     document.getElementById("preview-stack").classList.remove("addon-active");
     renderStackList(null);
     updateChipletBoundControls();
+    syncTestingSection(null, state.trace_patch || null);
+    document.getElementById("testing-run-summary").textContent = "No testing run yet.";
+    syncSelectedLinkUI();
     return;
   }
 
   if (selectedPreviewChiplet && !project.chiplets[selectedPreviewChiplet]) {
     selectedPreviewChiplet = "";
   }
+  if (selectedLinkId && !findLinkById(selectedLinkId)) {
+    selectedLinkId = "";
+  }
 
   summary.textContent =
     `Project: ${project.name}\nBackend: ${project.backend}\nIntegration: ${project.integration_mode || "ruby"}\nRouting: ${project.routing_algorithm}` +
     `${project.backend === "garnet" ? `\nVCs/VNet: ${project.vcs_per_vnet}\nNI Flit Size: ${project.ni_flit_size}` : ""}` +
+    `${project.testing ? `\nTesting:\n${testingSummaryText(project.testing)}` : ""}` +
     `${project.imported_chiplet_spec ? `\nChiplet Spec: active (${Object.keys(project.imported_chiplet_spec.chiplets || {}).join(", ") || "none"})` : "\nChiplet Spec: none"}` +
     `\nFolder: ${state.project_dir}\n` +
     `Networks: ${Object.keys(project.chiplets).join(", ") || "(none)"}`;
@@ -1811,6 +2103,8 @@ function renderState(state) {
   chipletGraphs.innerHTML = "";
   updateChipletBoundControls();
   renderStackList(project);
+  syncTestingSection(project, state.trace_patch || null);
+  syncSelectedLinkUI();
 
   if (selectedPreviewChiplet && project.chiplets[selectedPreviewChiplet]) {
     const selectedNetwork = project.chiplets[selectedPreviewChiplet];
@@ -1836,9 +2130,8 @@ async function refreshRenderedPreviews() {
 
   try {
     if (chipletMount && selectedPreviewChiplet) {
-      const chipletData = await api(`/api/chiplet-svg?chiplet=${encodeURIComponent(selectedPreviewChiplet)}`);
       if (requestId !== lastPreviewRequest) return;
-      setGraphSvg(chipletMount, chipletData.svg);
+      renderChipletSvg(currentState.project.chiplets[selectedPreviewChiplet], chipletMount);
     }
 
     if (activeMainPreview === "stack") {
@@ -1850,9 +2143,8 @@ async function refreshRenderedPreviews() {
       setGraphSvg(systemMount, flatData.svg);
       syncPreviewTabs();
     } else {
-      const systemData = await api("/api/system-svg");
       if (requestId !== lastPreviewRequest) return;
-      setGraphSvg(systemMount, systemData.svg);
+      renderSystemSvg(currentState.project, systemMount);
       syncPreviewTabs();
     }
 
@@ -1862,9 +2154,9 @@ async function refreshRenderedPreviews() {
     const width = document.getElementById("addon-width-input").value;
     const latency = document.getElementById("addon-latency-input").value;
     const bandwidth = document.getElementById("addon-bandwidth-input").value;
-    if (topology && (topology === "mesh" ? (length && width) : nodes)) {
+    if (topologyHasValidDimensions(topology, { nodes, length, width })) {
       const params = new URLSearchParams(
-        topology === "mesh" ? { topology, length, width } : { topology, nodes }
+        topologyPreviewParams(topology, { nodes, length, width })
       );
       if (latency) params.set("latency", latency);
       if (bandwidth) params.set("bandwidth", bandwidth);
@@ -1885,6 +2177,71 @@ async function refreshState() {
   const state = await api("/api/state");
   renderState(state);
   return state;
+}
+
+function registerLinkEditor() {
+  document.getElementById("link-editor-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      if (!selectedLinkId) {
+        throw new Error("Select a link first.");
+      }
+      const payload = compactPayload(formJson(event.target));
+      const data = await api("/api/links/update", {
+        method: "POST",
+        body: JSON.stringify({
+          link_id: selectedLinkId,
+          ...payload,
+        }),
+      });
+      message("Link updated.");
+      renderState(data.state);
+    } catch (error) {
+      message(error.message);
+    }
+  });
+
+  document.getElementById("link-editor-clear-button").addEventListener("click", () => {
+    clearSelectedLink();
+  });
+}
+
+function registerTestingForm() {
+  const form = document.getElementById("testing-form");
+  form.elements.mode.addEventListener("change", () => {
+    syncTestingModeUI();
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      const payload = compactPayload(formJson(event.target));
+      const data = await api("/api/project/testing", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      message("Testing config saved.");
+      renderState(data.state);
+    } catch (error) {
+      message(error.message);
+    }
+  });
+
+  document.getElementById("testing-run-button").addEventListener("click", async () => {
+    try {
+      message("Running testing config...");
+      const payload = compactPayload(formJson(form));
+      const data = await api("/api/project/testing/run", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      document.getElementById("testing-run-summary").textContent =
+        `Last Run:\n${data.run.run_dir}\nRaw Trace: ${data.run.raw_trace_path}\nVisual Trace: ${data.run.visual_trace_path}`;
+      message(data.message);
+      renderState(data.state);
+    } catch (error) {
+      message(error.message);
+    }
+  });
 }
 
 function registerProjectForm() {
@@ -2110,9 +2467,11 @@ function registerAddonControls() {
     event.preventDefault();
     try {
       const payload = compactPayload(formJson(event.target));
-      const validDims = payload.topology === "mesh"
-        ? (payload.length && payload.width)
-        : payload.nodes;
+      const validDims = topologyHasValidDimensions(payload.topology, {
+        nodes: payload.nodes,
+        length: payload.length,
+        width: payload.width,
+      });
       if (!selectedAddonChiplet || !payload.topology || !validDims) {
         throw new Error("Choose one below and fill the new structure details.");
       }
@@ -2132,9 +2491,11 @@ function registerAddonControls() {
     try {
       renderAddonPairs();
       const payload = compactPayload(formJson(event.target));
-      const validDims = payload.topology === "mesh"
-        ? (payload.length && payload.width)
-        : payload.nodes;
+      const validDims = topologyHasValidDimensions(payload.topology, {
+        nodes: payload.nodes,
+        length: payload.length,
+        width: payload.width,
+      });
       if (!payload.chiplet_name || !payload.topology || !validDims) {
         throw new Error("Choose one below and fill the new structure details.");
       }
@@ -2377,6 +2738,8 @@ window.addEventListener("DOMContentLoaded", async () => {
   registerIntraconnectForm();
   registerInterconnectForm();
   registerStackControls();
+  registerTestingForm();
+  registerLinkEditor();
   registerValidateAndExport();
   registerQuickActions();
   registerPreviewControls();

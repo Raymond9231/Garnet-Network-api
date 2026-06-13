@@ -65,6 +65,20 @@
         <pre id="messages" class="messages"></pre>
       </section>
 
+      <section id="link-editor-panel" class="panel">
+        <h2>Selected Link</h2>
+        <div id="link-selection-summary" class="summary-box">Click a link in the network preview or selected network view.</div>
+        <form id="link-editor-form" class="grid-form top-gap">
+          <label>Weight <input name="weight" type="number" min="1" placeholder="1"></label>
+          <label>Latency <input name="latency" type="number" min="1" placeholder="2"></label>
+          <label>Bandwidth <input name="bandwidth" type="number" min="1" placeholder="32"></label>
+          <div class="button-row">
+            <button type="submit" id="link-editor-save-button" disabled>Update Link</button>
+            <button type="button" id="link-editor-clear-button" disabled>Clear Selection</button>
+          </div>
+        </form>
+      </section>
+
       <section id="preview-stack" class="preview-stack">
         <section class="panel preview-panel preview-stack-panel">
           <div class="preview-mini-header">
@@ -120,6 +134,7 @@
           <label>Topology
             <select name="topology">
               <option value="">Choose one below</option>
+              <option value="dot">dot</option>
               <option value="ring">ring</option>
               <option value="line">line</option>
               <option value="mesh">mesh</option>
@@ -199,6 +214,7 @@
           <label>Topology
             <select name="topology" id="preview-addon-topology">
               <option value="">Choose one below</option>
+              <option value="dot">dot</option>
               <option value="ring">ring</option>
               <option value="line">line</option>
               <option value="mesh">mesh</option>
@@ -228,6 +244,7 @@
           <div class="pair-builder">
             <label>Bridge Latency <input name="bridge_latency" type="number" min="1" placeholder="2"></label>
             <label>Bridge Bandwidth <input name="bridge_bandwidth" type="number" min="1" placeholder="32"></label>
+            <label>Bridge Weight <input name="bridge_weight" type="number" min="1" placeholder="1"></label>
             <label>Existing Router
               <select id="addon-existing-router">
                 <option value="">Nothing to choose yet</option>
@@ -266,6 +283,7 @@
           </label>
           <label>Latency <input name="latency" type="number" min="1" placeholder="2"></label>
           <label>Bandwidth <input name="bandwidth" type="number" min="1" placeholder="32"></label>
+          <label>Weight <input name="weight" type="number" min="1" placeholder="1"></label>
           <button type="submit">Add Link</button>
         </form>
       </details>
@@ -295,6 +313,7 @@
           </label>
           <label>Latency <input name="latency" type="number" min="1" placeholder="6"></label>
           <label>Bandwidth <input name="bandwidth" type="number" min="1" placeholder="16"></label>
+          <label>Weight <input name="weight" type="number" min="1" placeholder="1"></label>
           <button type="submit">Add Inter-Network Link</button>
         </form>
       </details>
@@ -327,6 +346,55 @@
         </form>
         <h3>Existing Stacks</h3>
         <div id="stack-list" class="pair-list"></div>
+      </details>
+
+      <details id="testing-section" class="panel section-card hidden-block">
+        <summary>Testing</summary>
+        <p class="subtle">Available only for `Garnet_standalone` projects. Uniform random treats all non-interposer routers as equally likely sources and destinations.</p>
+        <form id="testing-form" class="grid-form">
+          <label>Mode
+            <select name="mode" id="testing-mode-select">
+              <option value="uniform_random">uniform_random</option>
+              <option value="specified_src_dest">specified_src_dest</option>
+            </select>
+          </label>
+          <div id="testing-uniform-fields" class="grid-form">
+            <label>Injection Rate
+              <input name="injection_rate" type="number" min="0.0001" max="1" step="0.0001" placeholder="0.1">
+            </label>
+            <label>Max Packets Per Src
+              <input name="max_packets_per_src" type="number" min="-1" step="1" placeholder="-1">
+            </label>
+            <label>Max Ticks
+              <input name="max_ticks" type="number" min="1" step="1" placeholder="1000">
+            </label>
+          </div>
+          <div id="testing-specified-fields" class="grid-form hidden-block">
+            <label>Source Router
+              <select name="src" id="testing-src-select">
+                <option value="">Nothing to choose yet</option>
+              </select>
+            </label>
+            <label>Destination Router
+              <select name="dest" id="testing-dest-select">
+                <option value="">Nothing to choose yet</option>
+              </select>
+            </label>
+            <label>Number Of Flits To Send
+              <input name="num_flits" type="number" min="1" step="1" placeholder="1">
+            </label>
+            <label>Interval Between Each Send
+              <input name="send_interval" type="number" min="1" step="1" placeholder="1">
+            </label>
+          </div>
+          <div class="button-row">
+            <button type="submit">Save Testing Config</button>
+            <button type="button" id="testing-run-button">Run Testing</button>
+          </div>
+        </form>
+        <div id="testing-patch-status" class="summary-box top-gap">Trace patch status unavailable.</div>
+        <div id="testing-summary" class="summary-box top-gap">No testing config saved.</div>
+        <div id="testing-run-summary" class="summary-box top-gap">No testing run yet.</div>
       </details>
     </section>
   </main>

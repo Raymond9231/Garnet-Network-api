@@ -21,6 +21,10 @@ let eventListWindowEnd = 0;
 let stateCheckpoints = [];
 let thermalScaleCache = null;
 let pendingSliderFrame = null;
+let focusedIntervalKey = "0-10000";
+let focusedSourceChiplet = "";
+let focusedDestChiplet = "";
+const TRACE_INTERVAL_BUCKET_TICKS = 10000;
 const LINK_RECENT_WINDOW_TICKS = 3000;
 const EVENT_LIST_WINDOW_RADIUS = 180;
 const EVENT_LIST_FULL_RENDER_LIMIT = 500;
@@ -31,6 +35,7 @@ const QUERY_TRACE_RUN = TRACE_QUERY.get("run");
 const QUERY_PROJECT = TRACE_QUERY.get("project");
 let selectedProjectName = "";
 let selectedRunName = "";
+let traceRunEntries = [];
 
 async function loadTraceDemo() {
   const projectsResponse = await fetch("/api/projects");
@@ -39,21 +44,21 @@ async function loadTraceDemo() {
 
   selectedProjectName =
     QUERY_PROJECT || (projects.includes("2chip2ring") ? "2chip2ring" : projects[0] || "");
-  let runs = await fetchTraceRunsForProject(selectedProjectName);
-  if (!runs.length && !QUERY_PROJECT) {
+  let entries = await fetchTraceRunsForProject(selectedProjectName);
+  if (!entries.length && !QUERY_PROJECT) {
     for (const project of projects) {
-      const candidateRuns = await fetchTraceRunsForProject(project);
-      if (candidateRuns.length) {
+      const candidateEntries = await fetchTraceRunsForProject(project);
+      if (candidateEntries.length) {
         selectedProjectName = project;
-        runs = candidateRuns;
+        entries = candidateEntries;
         break;
       }
     }
   }
-  selectedRunName =
-    QUERY_TRACE_RUN || (runs.includes("2chip2ring_trace") ? "2chip2ring_trace" : runs[0] || "");
+  const refs = entries.map((entry) => entry.ref);
+  selectedRunName = resolveInitialRunSelection(QUERY_TRACE_RUN, refs);
 
-  populateTraceSourceSelects(projects, runs);
+  populateTraceSourceSelects(projects, entries);
   if (!selectedRunName) {
     document.getElementById("trace-summary").textContent = "No trace logs available for the selected topology.";
     return;
@@ -65,12 +70,45 @@ async function fetchTraceRunsForProject(projectName) {
   const query = projectName ? `?project=${encodeURIComponent(projectName)}` : "";
   const runsResponse = await fetch(`/api/trace-runs${query}`);
   const runsPayload = await runsResponse.json();
-  return runsPayload.runs || [];
+  traceRunEntries = runsPayload.entries || (runsPayload.runs || []).map((run) => ({
+    ref: run,
+    label: formatTraceRunLabel(run),
+    status: "warn",
+    message: "Trace metadata is unavailable.",
+    path: "",
+    source_kind: run.startsWith("project::") ? "project" : "published",
+    unknown_routers: [],
+  }));
+  return traceRunEntries;
+}
+
+function resolveInitialRunSelection(queryRun, refs) {
+  if (queryRun && refs.includes(queryRun)) {
+    return queryRun;
+  }
+  if (queryRun) {
+    const publishedRef = `run::${queryRun}`;
+    if (refs.includes(publishedRef)) {
+      return publishedRef;
+    }
+    const projectRef = `project::${queryRun}`;
+    if (refs.includes(projectRef)) {
+      return projectRef;
+    }
+  }
+  return refs[0] || "";
 }
 
 async function loadSelectedTraceData() {
   const runName = selectedRunName || DEFAULT_TRACE_RUN;
-  const traceResponse = await fetch(`/api/trace-demo?run=${encodeURIComponent(runName)}&mode=focused`);
+  const query = new URLSearchParams({
+    run: runName,
+    mode: "focused",
+  });
+  if (selectedProjectName) {
+    query.set("project", selectedProjectName);
+  }
+  const traceResponse = await fetch(`/api/trace-demo?${query.toString()}`);
   const tracePayload = await traceResponse.json();
   if (!traceResponse.ok) {
     throw new Error(tracePayload.error || "Failed to load trace demo");
@@ -99,6 +137,7 @@ async function loadSelectedTraceData() {
       ? topology.chiplets[0].id
       : "";
   selectedRouterId = firstRouterForChiplet(selectedChipletId);
+  resetFocusedFilterDefaults();
   selectedFlitKey = traceData.summary.sampled_flits[0] || "";
   if (!traceControlsInitialized) {
     initializeTraceControls();
@@ -114,7 +153,14 @@ async function loadOverallTraceDataIfNeeded() {
     return;
   }
   const runName = selectedRunName || DEFAULT_TRACE_RUN;
-  const response = await fetch(`/api/trace-demo?run=${encodeURIComponent(runName)}&mode=overall`);
+  const query = new URLSearchParams({
+    run: runName,
+    mode: "overall",
+  });
+  if (selectedProjectName) {
+    query.set("project", selectedProjectName);
+  }
+  const response = await fetch(`/api/trace-demo?${query.toString()}`);
   const payload = await response.json();
   if (!response.ok) {
     throw new Error(payload.error || "Failed to load overall trace data");
@@ -126,7 +172,7 @@ async function loadOverallTraceDataIfNeeded() {
   ]);
 }
 
-function populateTraceSourceSelects(projects, runs) {
+function populateTraceSourceSelects(projects, entries) {
   const projectSelect = document.getElementById("trace-project-select");
   const runSelect = document.getElementById("trace-run-select");
   projectSelect.innerHTML = "";
@@ -146,25 +192,156 @@ function populateTraceSourceSelects(projects, runs) {
     });
   }
 
-  populateRunSelect(runSelect, runs);
+  populateRunSelect(runSelect, entries);
+  renderTraceRunManager();
 }
 
-function populateRunSelect(runSelect, runs) {
+function populateRunSelect(runSelect, entries) {
   runSelect.innerHTML = "";
-  if (!runs.length) {
+  if (!entries.length) {
     const option = document.createElement("option");
     option.value = "";
     option.textContent = "No trace logs for this topology";
     runSelect.appendChild(option);
   } else {
-    runs.forEach((run) => {
+    entries.forEach((entry) => {
       const option = document.createElement("option");
-      option.value = run;
-      option.textContent = run;
-      option.selected = run === selectedRunName;
+      option.value = entry.ref;
+      option.textContent = `${traceStatusPrefix(entry.status)} ${displayTraceEntryLabel(entry)}`;
+      option.selected = entry.ref === selectedRunName;
       runSelect.appendChild(option);
     });
   }
+}
+
+function traceStatusPrefix(status) {
+  if (status === "ok") return "[OK]";
+  if (status === "error") return "[ERROR]";
+  return "[WARN]";
+}
+
+function displayTraceEntryLabel(entry) {
+  if (!entry) {
+    return "";
+  }
+  const prefix = entry.source_kind === "project" ? "project folder" : "published run";
+  return `${prefix}: ${entry.label}`;
+}
+
+function formatTraceRunLabel(run) {
+  const entry = traceRunEntries.find((candidate) => candidate.ref === run);
+  if (entry) {
+    return displayTraceEntryLabel(entry);
+  }
+  if (run.startsWith("project::")) {
+    return `project folder: ${run.slice("project::".length)}`;
+  }
+  if (run.startsWith("run::")) {
+    return `published run: ${run.slice("run::".length)}`;
+  }
+  return run;
+}
+
+function renderTraceRunManager() {
+  const mount = document.getElementById("trace-run-manager");
+  if (!mount) {
+    return;
+  }
+  mount.innerHTML = "";
+  if (!traceRunEntries.length) {
+    mount.textContent = "No trace logs for the selected topology.";
+    return;
+  }
+  traceRunEntries.forEach((entry) => {
+    const card = document.createElement("div");
+    card.className = `trace-run-card ${entry.status}`;
+    if (entry.ref === selectedRunName) {
+      card.classList.add("selected");
+    }
+
+    const topRow = document.createElement("div");
+    topRow.className = "trace-run-card-head";
+
+    const titleWrap = document.createElement("div");
+    const title = document.createElement("strong");
+    title.textContent = displayTraceEntryLabel(entry);
+    const badge = document.createElement("span");
+    badge.className = `trace-status-badge ${entry.status}`;
+    badge.textContent = traceStatusPrefix(entry.status).replace(/[\[\]]/g, "");
+    titleWrap.appendChild(title);
+    titleWrap.appendChild(document.createTextNode(" "));
+    titleWrap.appendChild(badge);
+
+    const actions = document.createElement("div");
+    actions.className = "saved-item-actions";
+    const selectButton = document.createElement("button");
+    selectButton.type = "button";
+    selectButton.textContent = "Select";
+    selectButton.addEventListener("click", () => {
+      selectedRunName = entry.ref;
+      document.getElementById("trace-run-select").value = entry.ref;
+      renderTraceRunManager();
+    });
+    actions.appendChild(selectButton);
+    const deleteButton = document.createElement("button");
+    deleteButton.type = "button";
+    deleteButton.textContent = "Delete";
+    deleteButton.addEventListener("click", async () => {
+      try {
+        await deleteTraceRun(entry.ref);
+      } catch (error) {
+        document.getElementById("trace-summary").textContent = error.message;
+      }
+    });
+    actions.appendChild(deleteButton);
+
+    topRow.appendChild(titleWrap);
+    topRow.appendChild(actions);
+    card.appendChild(topRow);
+
+    const message = document.createElement("div");
+    message.className = "hint";
+    message.textContent = entry.message;
+    card.appendChild(message);
+
+    if (entry.unknown_routers?.length) {
+      const detail = document.createElement("div");
+      detail.className = "trace-run-detail";
+      detail.textContent = `Unknown routers: ${entry.unknown_routers.join(", ")}`;
+      card.appendChild(detail);
+    }
+
+    if (entry.path) {
+      const path = document.createElement("div");
+      path.className = "trace-run-detail";
+      path.textContent = entry.path;
+      card.appendChild(path);
+    }
+
+    mount.appendChild(card);
+  });
+}
+
+async function deleteTraceRun(runRef) {
+  const response = await fetch("/api/trace-run/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      project: selectedProjectName,
+      run: runRef,
+    }),
+  });
+  const payload = await response.json();
+  if (!response.ok) {
+    throw new Error(payload.error || "Failed to delete trace.");
+  }
+  traceRunEntries = payload.entries || [];
+  const refs = traceRunEntries.map((entry) => entry.ref);
+  if (selectedRunName === runRef) {
+    selectedRunName = refs[0] || "";
+  }
+  populateRunSelect(document.getElementById("trace-run-select"), traceRunEntries);
+  renderTraceRunManager();
 }
 
 function normalizeTraceData(data) {
@@ -187,6 +364,10 @@ function initializeTraceControls() {
   const runSelect = document.getElementById("trace-run-select");
   const loadSelectionButton = document.getElementById("trace-load-selection");
   const routerSelect = document.getElementById("trace-router-select");
+  const focusIntervalSelect = document.getElementById("trace-focus-interval-select");
+  const focusSrcChipletSelect = document.getElementById("trace-focus-src-chiplet");
+  const focusDestChipletSelect = document.getElementById("trace-focus-dest-chiplet");
+  const applyFocusFilterButton = document.getElementById("trace-apply-focus-filter");
 
   viewModeSelect.value = traceViewMode;
   systemHeatModeSelect.value = systemHeatMode;
@@ -230,24 +411,53 @@ function initializeTraceControls() {
   projectSelect.value = selectedProjectName;
   runSelect.value = selectedRunName;
   projectSelect.addEventListener("change", async () => {
-    selectedProjectName = projectSelect.value;
-    const runs = await fetchTraceRunsForProject(selectedProjectName);
-    if (!runs.includes(selectedRunName)) {
-      selectedRunName = runs[0] || "";
+    try {
+      selectedProjectName = projectSelect.value;
+      const entries = await fetchTraceRunsForProject(selectedProjectName);
+      const refs = entries.map((entry) => entry.ref);
+      if (!refs.includes(selectedRunName)) {
+        selectedRunName = refs[0] || "";
+      }
+      populateRunSelect(runSelect, entries);
+      runSelect.value = selectedRunName;
+      renderTraceRunManager();
+    } catch (error) {
+      document.getElementById("trace-summary").textContent = error.message;
     }
-    populateRunSelect(runSelect, runs);
-    runSelect.value = selectedRunName;
   });
   loadSelectionButton.onclick = async () => {
-    stopPlayback();
-    selectedProjectName = projectSelect.value;
-    selectedRunName = runSelect.value;
-    if (!selectedRunName) {
-      document.getElementById("trace-summary").textContent = "No trace logs available for the selected topology.";
-      return;
+    try {
+      stopPlayback();
+      selectedProjectName = projectSelect.value;
+      selectedRunName = runSelect.value;
+      if (!selectedRunName) {
+        document.getElementById("trace-summary").textContent = "No trace logs available for the selected topology.";
+        return;
+      }
+      await loadSelectedTraceData();
+      renderTraceRunManager();
+    } catch (error) {
+      document.getElementById("trace-summary").textContent = error.message;
     }
-    await loadSelectedTraceData();
   };
+
+  focusIntervalSelect.addEventListener("change", () => {
+    focusedIntervalKey = focusIntervalSelect.value;
+  });
+  focusSrcChipletSelect.addEventListener("change", () => {
+    focusedSourceChiplet = focusSrcChipletSelect.value;
+  });
+  focusDestChipletSelect.addEventListener("change", () => {
+    focusedDestChiplet = focusDestChipletSelect.value;
+  });
+  applyFocusFilterButton.addEventListener("click", async () => {
+    try {
+      document.getElementById("trace-summary").textContent = "Loading full trace and applying focus filters...";
+      await applyFocusedFilterSelection();
+    } catch (error) {
+      document.getElementById("trace-summary").textContent = error.message;
+    }
+  });
 
   slider.addEventListener("input", (event) => {
     stopPlayback();
@@ -269,9 +479,15 @@ function refreshTraceControls() {
   const systemHeatModeSelect = document.getElementById("trace-system-heat-mode");
   const projectSelect = document.getElementById("trace-project-select");
   const runSelect = document.getElementById("trace-run-select");
+  const focusIntervalSelect = document.getElementById("trace-focus-interval-select");
+  const focusSrcChipletSelect = document.getElementById("trace-focus-src-chiplet");
+  const focusDestChipletSelect = document.getElementById("trace-focus-dest-chiplet");
 
   populateFlitSelect(flitSelect);
   populateChipletSelect(chipletSelect);
+  populateFocusIntervalSelect(focusIntervalSelect, focusedIntervalKey);
+  populateFocusChipletSelect(focusSrcChipletSelect, focusedSourceChiplet);
+  populateFocusChipletSelect(focusDestChipletSelect, focusedDestChiplet);
   refreshRouterSelect();
   viewModeSelect.value = traceViewMode;
   systemHeatModeSelect.value = systemHeatMode;
@@ -389,6 +605,77 @@ function populateChipletSelect(select) {
   });
 }
 
+function populateFocusChipletSelect(select, selectedValue) {
+  const chiplets = topology?.chiplets || [];
+  select.innerHTML = "";
+  const anyOption = document.createElement("option");
+  anyOption.value = "";
+  anyOption.textContent = "Any chiplet";
+  select.appendChild(anyOption);
+  chiplets.forEach((chiplet) => {
+    const option = document.createElement("option");
+    option.value = chiplet.id;
+    option.textContent = chiplet.id;
+    option.selected = chiplet.id === selectedValue;
+    select.appendChild(option);
+  });
+  select.value = selectedValue || "";
+}
+
+function focusIntervalKey(interval) {
+  return `${interval.start}-${interval.end}`;
+}
+
+function parseFocusIntervalKey(intervalKey) {
+  const [startText, endText] = String(intervalKey || "").split("-");
+  const start = Number(startText);
+  const end = Number(endText);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+    return { start: 0, end: TRACE_INTERVAL_BUCKET_TICKS };
+  }
+  return { start, end };
+}
+
+function availableFocusIntervals(baseData) {
+  const events = baseData?.events || [];
+  if (!events.length) {
+    return [{ start: 0, end: TRACE_INTERVAL_BUCKET_TICKS }];
+  }
+  const minTick = Math.min(...events.map((event) => event.tick));
+  const maxTick = Math.max(...events.map((event) => event.tick));
+  const startTick =
+    Math.floor(minTick / TRACE_INTERVAL_BUCKET_TICKS) * TRACE_INTERVAL_BUCKET_TICKS;
+  const endTick =
+    Math.floor(maxTick / TRACE_INTERVAL_BUCKET_TICKS) * TRACE_INTERVAL_BUCKET_TICKS +
+    TRACE_INTERVAL_BUCKET_TICKS;
+  const intervals = [];
+  for (let tick = startTick; tick < endTick; tick += TRACE_INTERVAL_BUCKET_TICKS) {
+    intervals.push({
+      start: tick,
+      end: tick + TRACE_INTERVAL_BUCKET_TICKS,
+    });
+  }
+  return intervals;
+}
+
+function populateFocusIntervalSelect(select, selectedValue) {
+  const intervals = availableFocusIntervals(overallTraceData || focusedTraceData);
+  let nextValue = selectedValue || "";
+  if (!intervals.some((interval) => focusIntervalKey(interval) === nextValue)) {
+    nextValue = focusIntervalKey(intervals[0]);
+    focusedIntervalKey = nextValue;
+  }
+  select.innerHTML = "";
+  intervals.forEach((interval) => {
+    const option = document.createElement("option");
+    option.value = focusIntervalKey(interval);
+    option.textContent = `${interval.start}-${interval.end}`;
+    option.selected = option.value === nextValue;
+    select.appendChild(option);
+  });
+  select.value = nextValue;
+}
+
 function flitLabel(flitKey) {
   const info = flitCatalog.get(flitKey);
   if (!info) return flitKey;
@@ -413,8 +700,89 @@ function buildFlitCatalog(events) {
   return catalog;
 }
 
+function chipletForRouter(routerId) {
+  return topology?.routerToChiplet?.[routerId] || "";
+}
+
+function resetFocusedFilterDefaults() {
+  const interval = focusedTraceData?.summary?.busiest_interval || { start: 0, end: 0 };
+  focusedIntervalKey = focusIntervalKey({
+    start: interval.start ?? 0,
+    end: interval.end ?? TRACE_INTERVAL_BUCKET_TICKS,
+  });
+  focusedSourceChiplet = "";
+  focusedDestChiplet = "";
+}
+
 function rebuildTopology() {
   populateChipletSelect(document.getElementById("trace-chiplet-select"));
+}
+
+async function applyFocusedFilterSelection() {
+  await loadOverallTraceDataIfNeeded();
+  const baseData = overallTraceData || focusedTraceData;
+  const { start, end } = parseFocusIntervalKey(focusedIntervalKey);
+
+  const flitEvents = new Map();
+  baseData.events.forEach((event) => {
+    if (!flitEvents.has(event.flit_key)) {
+      flitEvents.set(event.flit_key, []);
+    }
+    flitEvents.get(event.flit_key).push(event);
+  });
+
+  const candidates = [];
+  flitEvents.forEach((events, flitKey) => {
+    const injectEvent = events.find((event) => event.event === "inject") || events[0];
+    if (!injectEvent) return;
+    if (injectEvent.tick < start || injectEvent.tick >= end) return;
+    const srcChiplet = chipletForRouter(injectEvent.src_router);
+    const destChiplet = chipletForRouter(injectEvent.dest_router);
+    if (focusedSourceChiplet && srcChiplet !== focusedSourceChiplet) return;
+    if (focusedDestChiplet && destChiplet !== focusedDestChiplet) return;
+    candidates.push({
+      flitKey,
+      tick: injectEvent.tick,
+    });
+  });
+
+  candidates.sort((left, right) => {
+    if (left.tick !== right.tick) return left.tick - right.tick;
+    return left.flitKey.localeCompare(right.flitKey);
+  });
+  const sampledFlits = candidates.slice(0, 10).map((item) => item.flitKey);
+  const sampledSet = new Set(sampledFlits);
+  const focusedEvents = baseData.events.filter((event) => sampledSet.has(event.flit_key));
+  const routers = [...new Set(focusedEvents.flatMap((event) => [event.src_router, event.dest_router]))]
+    .filter(Boolean)
+    .sort(routerNameSort);
+  const tickValues = focusedEvents.map((event) => event.tick);
+
+  focusedTraceData = {
+    ...baseData,
+    events: focusedEvents,
+    summary: {
+      ...baseData.summary,
+      event_count: focusedEvents.length,
+      flits: sampledFlits,
+      sampled_flits: sampledFlits,
+      routers,
+      tick_min: tickValues.length ? Math.min(...tickValues) : 0,
+      tick_max: tickValues.length ? Math.max(...tickValues) : 0,
+      busiest_interval: {
+        start,
+        end,
+      },
+    },
+  };
+
+  traceViewMode = "focused";
+  traceData = focusedTraceData;
+  selectedFlitKey = sampledFlits[0] || "";
+  flitCatalog = buildFlitCatalog(focusedEvents);
+  refreshTraceControls();
+  rebuildTopology();
+  rebuildActiveView();
 }
 
 function rebuildActiveView() {
@@ -450,7 +818,7 @@ function rebuildActiveView() {
   document.getElementById("trace-summary").textContent =
     traceViewMode === "overall"
       ? `${traceData.run_name}: full-run replay across ${traceData.summary.tick_min}-${traceData.summary.tick_max} ticks, ${activeEvents.length} events total. Busiest window ${interval.start}-${interval.end} ticks is highlighted below.`
-      : `${traceData.run_name}: focused replay for sampled flits injected during busiest window ${interval.start}-${interval.end}. Colors show the selected flit's current path, not full-system aggregate stress. Switch to Overall View for aggregate traffic.`;
+      : `${traceData.run_name}: focused replay for up to 10 sampled flits injected during ticks ${interval.start}-${interval.end}${focusedSourceChiplet ? `, src ${focusedSourceChiplet}` : ""}${focusedDestChiplet ? `, dest ${focusedDestChiplet}` : ""}. Colors show the selected flit's current path, not full-system aggregate stress. Switch to Overall View for aggregate traffic.`;
 
   renderEventList();
   renderCurrentEvent();
@@ -4160,19 +4528,23 @@ function directionFromRouter(router, neighbor) {
 
 function buildIntervalBands(events, activeInterval) {
   if (!events.length) return [];
-  const startTick = Math.floor(events[0].tick / 10000) * 10000;
-  const endTick = Math.floor(events[events.length - 1].tick / 10000) * 10000 + 10000;
+  const startTick =
+    Math.floor(events[0].tick / TRACE_INTERVAL_BUCKET_TICKS) * TRACE_INTERVAL_BUCKET_TICKS;
+  const endTick =
+    Math.floor(events[events.length - 1].tick / TRACE_INTERVAL_BUCKET_TICKS) *
+      TRACE_INTERVAL_BUCKET_TICKS +
+    TRACE_INTERVAL_BUCKET_TICKS;
   const bands = [];
-  for (let tick = startTick; tick < endTick; tick += 10000) {
+  for (let tick = startTick; tick < endTick; tick += TRACE_INTERVAL_BUCKET_TICKS) {
     bands.push({
       start: tick,
-      end: tick + 10000,
+      end: tick + TRACE_INTERVAL_BUCKET_TICKS,
       traffic: 0,
       active: activeInterval.start === tick,
     });
   }
   events.forEach((event) => {
-    const index = Math.floor((event.tick - startTick) / 10000);
+    const index = Math.floor((event.tick - startTick) / TRACE_INTERVAL_BUCKET_TICKS);
     if (bands[index]) {
       bands[index].traffic += 1;
     }

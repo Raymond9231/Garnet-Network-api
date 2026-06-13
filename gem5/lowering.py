@@ -14,8 +14,8 @@ class Gem5SimpleTopologyLowerer:
             getattr(network, "backend", None) == "garnet"
             and getattr(network, "integration_mode", None) == "standalone"
         ):
-            endpoint_groups = self._group_endpoints(network)
-            controller_groups = self._group_controllers()
+            endpoint_groups = self._group_endpoints_for_standalone(network)
+            controller_groups = self._group_controllers_for_standalone()
             controller_map = {}
             for group_name, endpoints in endpoint_groups.items():
                 controllers = controller_groups.get(group_name, [])
@@ -67,19 +67,48 @@ class Gem5SimpleTopologyLowerer:
             groups[self._classify_endpoint(endpoint)].append(endpoint)
         return groups
 
+    def _group_endpoints_for_standalone(self, network: Network):
+        groups = {"l1": [], "dir": [], "dma": [], "other": []}
+        for endpoint in network.endpoints.values():
+            classification = self._classify_endpoint(endpoint)
+            if classification == "l2":
+                classification = "dir"
+            if classification not in groups:
+                classification = "other"
+            groups[classification].append(endpoint)
+        return groups
+
     def _group_controllers(self):
         groups = {"l1": [], "l2": [], "dir": [], "dma": [], "other": []}
         for controller in self.controllers:
             groups[self._classify_controller(controller)].append(controller)
         return groups
 
+    def _group_controllers_for_standalone(self):
+        groups = {"l1": [], "dir": [], "dma": [], "other": []}
+        for controller in self.controllers:
+            classification = self._classify_controller(controller)
+            if classification == "l2":
+                classification = "dir"
+            if classification not in groups:
+                classification = "other"
+            groups[classification].append(controller)
+        return groups
+
     def _classify_endpoint(self, endpoint):
         endpoint_id = endpoint.id.lower()
         if endpoint_id.startswith("l1"):
             return "l1"
+        if endpoint_id.startswith("testing_inject") or endpoint.endpoint_type == "inject":
+            return "l1"
         if endpoint_id.startswith("l2"):
             return "l2"
-        if endpoint_id.startswith("dir") or endpoint_id.startswith("mem"):
+        if (
+            endpoint_id.startswith("dir")
+            or endpoint_id.startswith("mem")
+            or endpoint_id.startswith("testing_dir")
+            or endpoint.endpoint_type == "dir"
+        ):
             return "dir"
         if endpoint_id.startswith("dma"):
             return "dma"

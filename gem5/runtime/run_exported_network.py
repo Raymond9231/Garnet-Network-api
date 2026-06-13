@@ -70,6 +70,14 @@ def infer_controller_counts(network):
             l2 += 1
         elif endpoint_id.startswith(("dir", "mem")) or endpoint.endpoint_type == "memory":
             dirs += 1
+    if (
+        getattr(network, "backend", None) == "garnet"
+        and getattr(network, "integration_mode", None) == "standalone"
+    ):
+        return {
+            "--num-cpus": max(l1, 1),
+            "--num-dirs": max(dirs, 1),
+        }
     return {
         "--num-cpus": max(l1, 1),
         "--num-l2caches": max(l2, 1),

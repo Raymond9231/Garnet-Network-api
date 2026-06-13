@@ -37,6 +37,7 @@ class ChipletSystem:
             garnet_flit_trace_filename=data.get(
                 "garnet_flit_trace_filename", "garnet_flit_trace.log"
             ),
+            testing=data.get("testing"),
             metadata=data.get("metadata"),
         )
         imported = data.get("imported_chiplet_spec")
@@ -138,6 +139,7 @@ class ChipletSystem:
         ni_flit_size: int = 16,
         garnet_flit_trace_enable: bool = False,
         garnet_flit_trace_filename: str = "garnet_flit_trace.log",
+        testing: Optional[Dict[str, Any]] = None,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
         self.name = name
@@ -152,6 +154,7 @@ class ChipletSystem:
         self.ni_flit_size = ni_flit_size
         self.garnet_flit_trace_enable = garnet_flit_trace_enable
         self.garnet_flit_trace_filename = garnet_flit_trace_filename
+        self.testing = self._normalize_testing_config(testing)
         self.metadata = default_metadata(metadata)
         self.imported_chiplet_spec: Optional[ImportedChipletSpec] = None
         self.chiplets: Dict[str, Chiplet] = {}
@@ -514,6 +517,64 @@ class ChipletSystem:
         )
         return link
 
+    def update_link(
+        self,
+        link_id: str,
+        *,
+        latency: Optional[int] = None,
+        bandwidth: Optional[int] = None,
+        weight: Optional[int] = None,
+    ) -> LinkSpec:
+        link = self._resolve_link_id(link_id)
+        if latency is not None:
+            if latency < 1:
+                raise ValueError("Link latency must be >= 1.")
+            link.latency = latency
+        if bandwidth is not None:
+            if bandwidth < 1:
+                raise ValueError("Link bandwidth must be >= 1.")
+            link.bandwidth = bandwidth
+        if weight is not None:
+            if weight < 1:
+                raise ValueError("Link weight must be >= 1.")
+            link.weight = weight
+        return link
+
+    def configure_testing(
+        self,
+        *,
+        mode: str = "uniform_random",
+        injection_rate: float = 0.1,
+        max_packets_per_src: int = -1,
+        max_ticks: int = 1000,
+        src: str = "",
+        dest: str = "",
+        num_flits: int = 1,
+        send_interval: int = 1,
+    ) -> Dict[str, Any]:
+        if not self.is_garnet_standalone():
+            raise ValueError(
+                "Testing configuration is only available for Garnet_standalone projects."
+            )
+        self.testing = self._normalize_testing_config(
+            {
+                "mode": mode,
+                "uniform_random": {
+                    "injection_rate": injection_rate,
+                    "max_packets_per_src": max_packets_per_src,
+                    "max_ticks": max_ticks,
+                },
+                "specified_src_dest": {
+                    "src": src,
+                    "dest": dest,
+                    "num_flits": num_flits,
+                    "send_interval": send_interval,
+                },
+            }
+        )
+        self._validate_testing_topology(self.testing)
+        return dict(self.testing)
+
     def extension_preview(
         self, chiplet_name: str, topology: TopologyTemplate
     ) -> Dict[str, Dict[str, Any]]:
@@ -634,6 +695,12 @@ class ChipletSystem:
             raise ValueError("integration_mode must be either 'ruby' or 'standalone'.")
         if self.backend == "simple" and self.integration_mode != "ruby":
             raise ValueError("simple backend only supports integration_mode='ruby'.")
+        if self.testing and not self.is_garnet_standalone():
+            raise ValueError(
+                "Testing configuration is only available for Garnet_standalone projects."
+            )
+        if self.testing:
+            self._validate_testing_topology(self.testing)
         if not self.chiplets:
             raise ValueError("At least one chiplet must be defined.")
         stacked_networks = set()
@@ -699,6 +766,14 @@ class ChipletSystem:
         return sorted(set(self.chiplets) - seen)
 
     def to_dict(self) -> Dict[str, Any]:
+        chiplets_payload = {}
+        for chiplet_name, chiplet in self.chiplets.items():
+            chiplet_payload = chiplet.to_dict()
+            chiplet_payload["internal_links"] = [
+                self._serialize_internal_link(chiplet_name, index, link)
+                for index, link in enumerate(chiplet.internal_links)
+            ]
+            chiplets_payload[chiplet_name] = chiplet_payload
         return {
             "name": self.name,
             "backend": self.backend,
@@ -712,18 +787,17 @@ class ChipletSystem:
             "ni_flit_size": self.ni_flit_size,
             "garnet_flit_trace_enable": self.garnet_flit_trace_enable,
             "garnet_flit_trace_filename": self.garnet_flit_trace_filename,
+            "testing": dict(self.testing) if self.testing else None,
             "metadata": self.metadata,
             "imported_chiplet_spec": (
                 self.imported_chiplet_spec.to_dict()
                 if self.imported_chiplet_spec is not None
                 else None
             ),
-            "chiplets": {
-                chiplet_name: chiplet.to_dict()
-                for chiplet_name, chiplet in self.chiplets.items()
-            },
+            "chiplets": chiplets_payload,
             "inter_chiplet_links": [
-                link.to_dict() for link in self.inter_chiplet_links
+                self._serialize_inter_link(index, link)
+                for index, link in enumerate(self.inter_chiplet_links)
             ],
             "stacks": {name: list(networks) for name, networks in self.stacks.items()},
         }
@@ -752,7 +826,10 @@ class ChipletSystem:
             ni_flit_size=self.ni_flit_size,
             garnet_flit_trace_enable=self.garnet_flit_trace_enable,
             garnet_flit_trace_filename=self.garnet_flit_trace_filename,
-            metadata=self.metadata.copy(),
+            metadata={
+                **self.metadata.copy(),
+                **({"testing": dict(self.testing)} if self.testing else {}),
+            },
         )
         router_map = self._flat_router_map()
         chiplet_names = list(self.chiplets.keys())
@@ -786,17 +863,23 @@ class ChipletSystem:
                     },
                 )
 
-        for chiplet_name, chiplet in self.chiplets.items():
-            for endpoint in chiplet.endpoints.values():
-                flat.attach_endpoint(
-                    endpoint.id,
-                    router_map[(chiplet_name, endpoint.attach_to)][1],
-                    endpoint_type=endpoint.endpoint_type,
-                    metadata=endpoint.metadata.copy(),
-                )
+        if self.is_garnet_standalone():
+            if self.testing:
+                self._populate_flat_garnet_endpoints_for_testing(flat, router_map)
+            else:
+                self._populate_flat_garnet_standalone_endpoints(flat, router_map)
+        else:
+            for chiplet_name, chiplet in self.chiplets.items():
+                for endpoint in chiplet.endpoints.values():
+                    flat.attach_endpoint(
+                        endpoint.id,
+                        router_map[(chiplet_name, endpoint.attach_to)][1],
+                        endpoint_type=endpoint.endpoint_type,
+                        metadata=endpoint.metadata.copy(),
+                    )
 
         for chiplet_name, chiplet in self.chiplets.items():
-            for link in chiplet.internal_links:
+            for link in self._deduplicated_bidirectional_links(chiplet.internal_links):
                 flat.connect(
                     router_map[(chiplet_name, link.src)][1],
                     router_map[(chiplet_name, link.dst)][1],
@@ -810,7 +893,7 @@ class ChipletSystem:
                     metadata=link.metadata.copy(),
                 )
 
-        for link in self.inter_chiplet_links:
+        for link in self._deduplicated_bidirectional_links(self.inter_chiplet_links):
             left_chiplet, left_router = link.src.split(".", 1)
             right_chiplet, right_router = link.dst.split(".", 1)
             flat.connect(
@@ -828,6 +911,29 @@ class ChipletSystem:
         if flat.backend == "garnet":
             flat.ensure_link_directions()
         return flat
+
+    def _deduplicated_bidirectional_links(
+        self, links: Sequence[LinkSpec]
+    ) -> List[LinkSpec]:
+        deduplicated: List[LinkSpec] = []
+        seen_keys = set()
+        for link in links:
+            if not link.bidirectional:
+                deduplicated.append(link)
+                continue
+            key = (
+                tuple(sorted((link.src, link.dst))),
+                link.latency,
+                link.bandwidth,
+                link.weight,
+                link.link_type,
+                json.dumps(link.metadata, sort_keys=True),
+            )
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            deduplicated.append(link)
+        return deduplicated
 
     def write_gem5_python(
         self, path: Union[str, Path], variable_name: str = "network"
@@ -1014,6 +1120,7 @@ class ChipletSystem:
                 "project": self.name,
                 "backend": self.backend,
                 "integration_mode": self.integration_mode,
+                **({"testing": dict(self.testing)} if self.testing else {}),
             },
         }
 
@@ -1183,6 +1290,129 @@ class ChipletSystem:
         chiplet.endpoints.clear()
         chiplet.endpoints_dirty = True
         chiplet.last_invalidation_reason = reason
+
+    def _serialize_internal_link(
+        self, chiplet_name: str, index: int, link: LinkSpec
+    ) -> Dict[str, Any]:
+        payload = link.to_dict()
+        payload["id"] = f"internal:{chiplet_name}:{index}"
+        payload["scope"] = "internal"
+        payload["chiplet_name"] = chiplet_name
+        payload["index"] = index
+        return payload
+
+    def _serialize_inter_link(self, index: int, link: LinkSpec) -> Dict[str, Any]:
+        payload = link.to_dict()
+        payload["id"] = f"inter:{index}"
+        payload["scope"] = "inter"
+        payload["index"] = index
+        return payload
+
+    def _resolve_link_id(self, link_id: str) -> LinkSpec:
+        if link_id.startswith("internal:"):
+            _, chiplet_name, raw_index = link_id.split(":", 2)
+            chiplet = self._require_chiplet(chiplet_name)
+            index = int(raw_index)
+            if index < 0 or index >= len(chiplet.internal_links):
+                raise ValueError(f"Unknown link '{link_id}'.")
+            return chiplet.internal_links[index]
+        if link_id.startswith("inter:"):
+            _, raw_index = link_id.split(":", 1)
+            index = int(raw_index)
+            if index < 0 or index >= len(self.inter_chiplet_links):
+                raise ValueError(f"Unknown link '{link_id}'.")
+            return self.inter_chiplet_links[index]
+        raise ValueError(f"Unknown link '{link_id}'.")
+
+    def is_garnet_standalone(self) -> bool:
+        return self.backend == "garnet" and self.integration_mode == "standalone"
+
+    def _normalize_testing_config(
+        self, testing: Optional[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
+        if not testing:
+            return None
+        if "synthetic" in testing or "injection_rate" in testing:
+            testing = {
+                "mode": "uniform_random",
+                "uniform_random": {
+                    "injection_rate": testing.get("injection_rate", 0.1),
+                    "max_packets_per_src": testing.get("max_packets_per_src", -1),
+                    "max_ticks": testing.get("max_ticks", 1000),
+                },
+                "specified_src_dest": {},
+            }
+
+        mode = str(testing.get("mode", "uniform_random")).strip() or "uniform_random"
+        if mode not in {"uniform_random", "specified_src_dest"}:
+            raise ValueError(
+                "Testing mode must be 'uniform_random' or 'specified_src_dest'."
+            )
+
+        uniform_random = dict(testing.get("uniform_random", {}))
+        specified = dict(testing.get("specified_src_dest", {}))
+
+        injection_rate = float(uniform_random.get("injection_rate", 0.1))
+        if injection_rate <= 0 or injection_rate > 1:
+            raise ValueError("Testing injection_rate must be > 0 and <= 1.")
+        max_packets_per_src = int(uniform_random.get("max_packets_per_src", -1))
+        if max_packets_per_src == 0 or max_packets_per_src < -1:
+            raise ValueError("Testing max_packets_per_src must be -1 or >= 1.")
+        max_ticks = int(uniform_random.get("max_ticks", 1000))
+        if max_ticks < 1:
+            raise ValueError("Testing max_ticks must be >= 1.")
+
+        src = str(specified.get("src", "")).strip()
+        dest = str(specified.get("dest", "")).strip()
+        num_flits = int(specified.get("num_flits", 1) or 1)
+        send_interval = int(specified.get("send_interval", 1) or 1)
+        if num_flits < 1:
+            raise ValueError("Testing num_flits must be >= 1.")
+        if send_interval < 1:
+            raise ValueError("Testing send_interval must be >= 1.")
+
+        return {
+            "mode": mode,
+            "uniform_random": {
+                "injection_rate": injection_rate,
+                "max_packets_per_src": max_packets_per_src,
+                "max_ticks": max_ticks,
+            },
+            "specified_src_dest": {
+                "src": src,
+                "dest": dest,
+                "num_flits": num_flits,
+                "send_interval": send_interval,
+            },
+        }
+
+    def _validate_testing_topology(self, testing: Dict[str, Any]) -> None:
+        if not testing:
+            return
+        mode = testing.get("mode", "uniform_random")
+        if mode != "specified_src_dest":
+            return
+        specified = testing.get("specified_src_dest", {})
+        src = str(specified.get("src", "")).strip()
+        dest = str(specified.get("dest", "")).strip()
+        if not src or not dest:
+            raise ValueError("Specify both src and dest routers for specified traffic.")
+        allowed = set(self._testing_router_refs())
+        if src not in allowed:
+            raise ValueError(f"Testing src router '{src}' is not valid for this topology.")
+        if dest not in allowed:
+            raise ValueError(f"Testing dest router '{dest}' is not valid for this topology.")
+        if src == dest:
+            raise ValueError("Testing src and dest routers must be different.")
+
+    def _testing_router_refs(self) -> List[str]:
+        refs = []
+        for chiplet_name, chiplet in self.chiplets.items():
+            if chiplet.role == "interposer":
+                continue
+            for router_id in sorted(chiplet.routers.keys(), key=self._router_sort_key):
+                refs.append(f"{chiplet_name}.{router_id}")
+        return refs
 
     def _flat_router_map(self) -> Dict[Tuple[str, str], Tuple[str, str, RouterSpec]]:
         router_map = {}
@@ -1452,6 +1682,86 @@ class ChipletSystem:
             endpoint_type="dir",
             metadata=dir_source.metadata.copy(),
         )
+
+    def _populate_flat_garnet_standalone_endpoints(
+        self,
+        flat: FlatNetwork,
+        router_map: Dict[Tuple[str, str], Tuple[str, str, RouterSpec]],
+    ) -> None:
+        l1_endpoints: List[Tuple[str, EndpointSpec]] = []
+        for chiplet_name, chiplet in self.chiplets.items():
+            if chiplet.role == "interposer":
+                continue
+            for endpoint in chiplet.endpoints.values():
+                if (
+                    self._normalized_endpoint_role(endpoint.id, endpoint.endpoint_type)
+                    == "l1"
+                ):
+                    l1_endpoints.append((chiplet_name, endpoint))
+
+        l1_endpoints.sort(key=lambda item: (item[0], item[1].id))
+        if not l1_endpoints:
+            raise ValueError(
+                "Garnet_standalone export requires at least one L1 endpoint. "
+                "Standalone mode ignores user-provided L2 and dir endpoints."
+            )
+
+        for index, (chiplet_name, endpoint) in enumerate(l1_endpoints):
+            flat_router_id = router_map[(chiplet_name, endpoint.attach_to)][1]
+            endpoint_metadata = endpoint.metadata.copy()
+            flat.attach_endpoint(
+                f"l1_{index}",
+                flat_router_id,
+                endpoint_type="l1",
+                metadata=endpoint_metadata,
+            )
+            flat.attach_endpoint(
+                f"dir_{index}",
+                flat_router_id,
+                endpoint_type="dir",
+                metadata={
+                    **endpoint_metadata,
+                    "generated_from": endpoint.id,
+                    "purpose": "standalone_destination",
+                },
+            )
+
+    def _populate_flat_garnet_endpoints_for_testing(
+        self,
+        flat: FlatNetwork,
+        router_map: Dict[Tuple[str, str], Tuple[str, str, RouterSpec]],
+    ) -> None:
+        chiplet_router_entries: List[Tuple[str, str, str]] = []
+        for chiplet_name, chiplet in self.chiplets.items():
+            if chiplet.role == "interposer":
+                continue
+            for router_id in sorted(chiplet.routers.keys(), key=self._router_sort_key):
+                chiplet_router_entries.append(
+                    (chiplet_name, router_id, router_map[(chiplet_name, router_id)][1])
+                )
+
+        for index, (_, _, flat_router_id) in enumerate(chiplet_router_entries):
+            flat.attach_endpoint(
+                f"testing_inject_{index}",
+                flat_router_id,
+                endpoint_type="inject",
+                metadata={
+                    "hidden": True,
+                    "purpose": "testing_source",
+                    "testing_profile": "uniform_random",
+                },
+            )
+        for index, (_, _, flat_router_id) in enumerate(chiplet_router_entries):
+            flat.attach_endpoint(
+                f"testing_dir_{index}",
+                flat_router_id,
+                endpoint_type="dir",
+                metadata={
+                    "hidden": True,
+                    "purpose": "testing_destination",
+                    "testing_profile": "uniform_random",
+                },
+            )
 
     def _chiplet_name_for_endpoint(self, endpoint_id: str) -> str:
         for chiplet_name, chiplet in self.chiplets.items():

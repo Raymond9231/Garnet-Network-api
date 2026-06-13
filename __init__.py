@@ -18,7 +18,7 @@ from .core import (
     translate_chiplet_object,
 )
 from .model import Endpoint, Link, Network, Router
-from .topologies import line, mesh, ring, star
+from .topologies import dot, line, mesh, ring, star
 
 __all__ = [
     "Chiplet",
@@ -40,6 +40,7 @@ __all__ = [
     "TranslatedChipletObject",
     "TRACE_SETTINGS",
     "chiplet_dot",
+    "dot",
     "load_chiplet_spec",
     "line",
     "mesh",

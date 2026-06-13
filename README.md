@@ -15,6 +15,7 @@ What has been met:
 
 - building multi-chiplet and interposer projects and saving them as valid API projects
 - composing systems from reusable router-only templates such as `mesh`, `ring`, `line`, and `star`
+- **New:** composing from a `dot` template for a single-router starting point
 - extending existing chiplets and adding intra-chiplet or inter-chiplet links
 - attaching endpoint roles such as `l1`, `l2`, `dir`, and `mem`
 - preserving stack metadata for vertically organized packages
@@ -27,11 +28,13 @@ What has been met:
 - supporting gem5/Garnet-oriented export flows
 - supporting helper-based conversion and trace publishing workflows
 - supporting explicit link latency, bandwidth, and weight in the code-side project model
+- **New:** selecting links in the web UI and editing link latency, bandwidth, and weight there
+- **New:** running Garnet_standalone testing configurations from the web UI, including uniform-random and specified source/destination traffic modes
 
 What has not been fully met:
 
 - the web UI is still template-driven rather than a full arbitrary-topology editor
-- direct link-weight editing is not exposed in the web UI even though the code API supports it
+- ~~direct link-weight editing is not exposed in the web UI even though the code API supports it~~
 - builder validation is still light compared with a full topology regression suite
 - no formal automated test suite for builder correctness
 - no guarantee that every arbitrary external/generated topology can be reconstructed into a semantically complete project
@@ -46,23 +49,28 @@ What has been met:
 - filtering trace runs by selected topology
 - supporting multiple runs for the same topology as separate selectable entries
 - reading both raw trace logs and `.visual.json` bundles
+- **New:** discovering raw trace files placed directly inside a saved project's output-topology folder, without a required pre-conversion step
 - showing focused replay, overall replay, event details, and router/chiplet inspection
 - showing system-level and chiplet-level views useful for chiplet traffic debugging
+- **New:** focused replay filtering by interval bucket and source/destination chiplet before selecting up to 10 example flits
+- **New:** trace management status indicators that distinguish usable traces, format problems, and topology-mismatch warnings
 
 What has not been fully met:
 
-- arbitrary packet/flit selection is not exposed directly in the UI; focused replay still depends on sampled flits from the busiest interval
-- the visualization UI is a viewer, not a run-control surface for launching or sweeping experiments
+- ~~arbitrary packet/flit selection is not exposed directly in the UI; focused replay still depends on sampled flits from the busiest interval~~
+- focused replay still works through a capped sampled set rather than a fully arbitrary flit picker; the UI now narrows that sample by selected interval bucket and chiplet-to-chiplet direction
+- ~~the visualization UI is a viewer, not a run-control surface for launching or sweeping experiments~~
+- the web tool can launch configured Garnet_standalone tests, but it is still not a general experiment manager for broad sweeps
 - topology structure is not yet rendered robustly enough in all cases
 - there are no automated frontend or visual regression tests
-- the trace UI still depends on published run wrappers under the API `output/` root
+- ~~the trace UI still depends on published run wrappers under the API `output/` root~~
 
 ### Practical Summary
 
 - the **code-side builder/export path** is already strong enough for nontrivial chiplet systems
 - the **web builder** is practical for structured composition work, but not yet a fully general chiplet-topology editor
-- the **trace ingestion side** is functional
-- the **visualization side** is useful for inspection and debugging, but still limited for exhaustive packet-level analysis
+- the **trace ingestion side** is functional, and now accepts both published runs and project-folder raw traces
+- the **visualization side** is useful for inspection and debugging, with stronger focused filtering and basic testing/run integration, but it is still limited for exhaustive packet-level analysis
 - if you are debugging correctness, separate builder/export issues from visualization limitations before assuming the topology or trace bundle is wrong
 
 `network_api_baseline` is a standalone package for:

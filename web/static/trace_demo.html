@@ -9,7 +9,7 @@
 <body class="trace-page">
   <header class="page-header">
     <h1>Garnet Flit Trace Demo</h1>
-    <p>Select a saved network topology and a Garnet trace log, then inspect one flit or the full traffic pattern.</p>
+    <p>Select a saved network topology and a Garnet trace log, then inspect one flit or the full traffic pattern. Raw trace files dropped directly into the project folder under `output/` are discovered automatically.</p>
   </header>
 
   <main class="trace-layout">
@@ -37,6 +37,13 @@
         </label>
         <button type="button" id="trace-load-selection">Load Selection</button>
       </div>
+      <section class="trace-run-manager-section">
+        <div class="trace-pane-header">
+          <h3>Trace Manager</h3>
+          <p>Check whether a trace is readable and whether it appears compatible with the selected topology.</p>
+        </div>
+        <div id="trace-run-manager" class="trace-run-manager"></div>
+      </section>
       <div class="trace-chiplet-triptych">
         <section class="trace-pane">
           <div class="trace-pane-header">
@@ -86,6 +93,24 @@
         <label>Event
           <input id="trace-slider" type="range" min="0" max="0" value="0">
         </label>
+      </div>
+      <div class="trace-controls">
+        <label>Focus Interval
+          <select id="trace-focus-interval-select">
+            <option value="0-10000">0-10000</option>
+          </select>
+        </label>
+        <label>Focus Src Chiplet
+          <select id="trace-focus-src-chiplet">
+            <option value="">Any chiplet</option>
+          </select>
+        </label>
+        <label>Focus Dest Chiplet
+          <select id="trace-focus-dest-chiplet">
+            <option value="">Any chiplet</option>
+          </select>
+        </label>
+        <button type="button" id="trace-apply-focus-filter">Apply Focus Filter</button>
       </div>
       <div id="trace-interval-strip" class="trace-interval-strip"></div>
       <section class="trace-system-overview">

@@ -8,7 +8,8 @@ def ring(nodes: int, *, latency: int = 1, bandwidth: int = 1):
         raise ValueError("Ring topology requires at least 2 routers.")
     routers = [f"R{index}" for index in range(nodes)]
     links = []
-    for index in range(nodes):
+    edge_count = 1 if nodes == 2 else nodes
+    for index in range(edge_count):
         links.append(
             LinkSpec(
                 src=routers[index],
@@ -27,4 +28,3 @@ def ring(nodes: int, *, latency: int = 1, bandwidth: int = 1):
         links=links,
         metadata={"family": "ring"},
     )
-
